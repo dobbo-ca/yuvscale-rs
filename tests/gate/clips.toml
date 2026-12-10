@@ -16,7 +16,8 @@
 
 [[clip]]
 name = "bbb"
-enabled = "true"
+# Disabled: download.blender.org answers HTTP 403 to GitHub-hosted runners (2026-12-10).
+enabled = "false"
 licence = "CC BY 3.0"
 variant = "sdr8"
 crop = "1920x1080"
@@ -33,7 +34,8 @@ sha256 = ""
 
 [[clip]]
 name = "tos"
-enabled = "true"
+# Disabled: download.blender.org answers HTTP 403 to GitHub-hosted runners (2026-12-10).
+enabled = "false"
 licence = "CC BY 3.0"
 variant = "sdr8"
 # The 1080p release is letterboxed to 1920x800.
@@ -69,52 +71,52 @@ licence_line = "Creative Commons Attribution 4.0 International Public License"
 clip = "sparks"
 name = "creative-commons-attribution-4-intl-public-license.txt"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/creative-commons-attribution-4-intl-public-license.txt"
-sha256 = ""
+sha256 = "7d3512159f970cdcf296e8404be05947228d0bfaf72801cb5b3077f4330f71f9"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02000.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02000.tif"
-sha256 = ""
+sha256 = "1a584e5225a6079ad8bf9a5c5af6c1af347c4a4cb85af9909561e1bfc43c7a71"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02001.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02001.tif"
-sha256 = ""
+sha256 = "cea6a21e81962847456cd4876cd26f3fd72d2185f0be9e2470cbfd3bd128054e"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02002.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02002.tif"
-sha256 = ""
+sha256 = "b5ae2ad7a617f8d1afebb341946bbf5bb587c94d40df1bc34f430142762151b2"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02003.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02003.tif"
-sha256 = ""
+sha256 = "5d17355f9e97c71a2c277b1546fabb7226a88e193e30c1f699c65780a6aa08bb"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02004.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02004.tif"
-sha256 = ""
+sha256 = "8b1abd76be2b79595727172d776befd8ba62c856a3a1d67f13a856dd483e6e68"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02005.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02005.tif"
-sha256 = ""
+sha256 = "c6b8898c0ee1830d23c6952d77360ca4fb0fac15429e3566509e752da7216f35"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02006.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02006.tif"
-sha256 = ""
+sha256 = "1b206c18c38df4cf5e8031365ba72841051feb1ab2e354dfda116a9c26693f0a"
 
 [[file]]
 clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02007.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02007.tif"
-sha256 = ""
+sha256 = "15d334353a537badf8d2ece0e69f86137f21d9c7cfdc475e81357cabba469323"

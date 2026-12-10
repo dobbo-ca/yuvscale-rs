@@ -86,8 +86,8 @@ on a PR, and nothing is committed. Attribution: `tests/gate/README.md`.
 
 | Clip | Licence | Use |
 |---|---|---|
-| Big Buck Bunny 1080p (Blender Foundation) | CC BY 3.0 | 8-bit SDR, 1920x1080 to 1280x720 and 640x360 |
-| Tears of Steel 1080p (Blender Foundation) | CC BY 3.0 | 8-bit SDR, 1920x800 to 1280x532 and 960x400 |
+| Big Buck Bunny 1080p (Blender Foundation) | CC BY 3.0 | 8-bit SDR, 1920x1080 to 1280x720 and 640x360. Disabled: download.blender.org answers HTTP 403 to GitHub-hosted runners |
+| Tears of Steel 1080p (Blender Foundation) | CC BY 3.0 | 8-bit SDR, 1920x800 to 1280x532 and 960x400. Disabled, as Big Buck Bunny |
 | Sparks (Netflix Open Content), 8 frames of the HDR10 image sequence | CC BY 4.0, checked in the shipped licence text | PQ BT.2020 RGB, centre 3840x2160 converted to 10-bit HLG (`transferin=smpte2084:primariesin=2020`), to 1920x1080 |
 
 Each clip: 8 frames, both filters, `left` siting, the zscale leg.

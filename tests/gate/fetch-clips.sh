@@ -22,7 +22,7 @@ awk -v clips="$dir/clips.tsv" -v files="$dir/files.tsv" '
       print v["name"], v["enabled"], v["variant"], v["crop"], v["targets"], d(v["seek"]), d(v["first"]),
         v["input"], d(v["tags"]), d(v["licence_file"]), d(v["licence_line"]) > clips
     else if (kind == "file")
-      print v["clip"], v["name"], v["url"], v["sha256"], d(v["unzip"]) > files
+      print v["clip"], v["name"], v["url"], d(v["sha256"]), d(v["unzip"]) > files
     split("", v); kind = ""
   }
   /^\[\[clip\]\]/ { flush(); kind = "clip"; next }
@@ -37,6 +37,7 @@ note() { echo "- $*" | tee -a "$dir/report.md"; }
 enabled() { awk -F'\t' -v c="$1" '$1 == c && $2 == "true" { ok = 1 } END { exit !ok }' "$dir/clips.tsv"; }
 
 while IFS=$'\t' read -r clip name url sha zip; do
+  [ "$sha" = - ] && sha=
   enabled "$clip" || continue
   f="$dir/$name"
   if [ -n "$sha" ] && [ -f "$f" ] && [ "$(sha256sum < "$f" | cut -d' ' -f1)" = "$sha" ]; then
