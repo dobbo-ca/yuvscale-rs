@@ -77,8 +77,13 @@ while IFS=$'\t' read -r name on variant crop targets seek first input tags lfile
     note "$name: not used (a file failed)"
     continue
   fi
-  if [ ! -f "$dir/$input" ]; then
-    note "$name: $input is not in the fetched files"
+  probe=$input
+  if [ "$first" != - ]; then
+    # shellcheck disable=SC2059 # the input is a printf frame pattern
+    probe=$(printf "$input" "$((10#$first))")
+  fi
+  if [ ! -f "$dir/$probe" ]; then
+    note "$name: $probe is not in the fetched files"
     status=1
     continue
   fi
