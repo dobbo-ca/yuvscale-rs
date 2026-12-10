@@ -1,7 +1,6 @@
 //! The scalar two-pass kernel and the [`Scaler`] that holds its tap tables and intermediate plane.
 //! The arithmetic is zimg 3.0.5's `resize_impl.cpp` C path; the pass order its `resize.cpp`.
 
-use crate::sealed::Sealed;
 use crate::taps::{Geom, Taps};
 use crate::{
     ChromaLoc, Error, Filter, Frame420, Frame420Mut, Limits, Sample, Spec, cancelled, try_vec,
@@ -480,9 +479,9 @@ mod tests {
         }
     }
 
-    fn run<S: Sample>(dst: &mut Img<S>, src: &Img<S>, depth: u32, f: Filter) -> Result<(), Error>
+    fn run<S>(dst: &mut Img<S>, src: &Img<S>, depth: u32, f: Filter) -> Result<(), Error>
     where
-        S: PartialEq + std::fmt::Debug,
+        S: Sample + PartialEq + std::fmt::Debug,
     {
         scale(
             &mut dst.frame_mut(),
