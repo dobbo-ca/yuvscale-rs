@@ -15,6 +15,9 @@ appear only in the job's artifacts: 256x256 crops of the worst frames.
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as the licence text shipped in
   the title's folder states; `fetch-clips.sh` checks that text on every run and leaves the
   clip out if it does not name CC BY 4.0.
+- **Sol Levante**: Netflix Open Content, opencontent.netflix.com. Licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), as the licence text shipped in
+  the title's folder states; checked as for Sparks.
 
 The crops in the artifacts are changed from the originals: cropped, scaled by yuvscale and by
-zscale, and for Sparks converted from PQ to HLG.
+zscale, for Sparks converted from PQ to HLG, and for Sol Levante converted to 8-bit 4:2:0.
