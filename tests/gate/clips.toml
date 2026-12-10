@@ -1,0 +1,120 @@
+# Real clips for the gate-clips job (docs/gate.md). Fetched in CI only, by
+# tests/gate/fetch-clips.sh on the runner; never committed. The runner keeps them with
+# actions/cache, keyed on this file, so editing it fetches again.
+#
+# A [[clip]] says how the gate uses a clip: `variant` sdr8 (8-bit 4:2:0 as decoded) or hlg (10-bit,
+# converted to HLG BT.2020 limited range by zscale with the input `tags`), the centred `crop`
+# taken first, the `targets`, and where its 8 frames start (`seek` seconds into a movie, or
+# the `first` image number of a sequence named by the `input` pattern). A clip with
+# `licence_file` is used only if that file, fetched with it, has `licence_line` as a whole line
+# and names no NonCommercial or NoDerivatives term.
+#
+# A [[file]] is downloaded from `url` and must match `sha256`. An empty sha256 fails the job, and
+# the job prints the hash it got, to be checked and pinned here. With `unzip = "true"` the file is
+# a zip, extracted into the clips folder after the hash check (the Blender movies ship zipped).
+# Attribution: tests/gate/README.md.
+
+[[clip]]
+name = "bbb"
+enabled = "true"
+licence = "CC BY 3.0"
+variant = "sdr8"
+crop = "1920x1080"
+targets = "1280x720 640x360"
+seek = "120"
+input = "big_buck_bunny_1080p_h264.mov"
+
+[[file]]
+clip = "bbb"
+name = "big_buck_bunny_1080p_h264.mov.zip"
+unzip = "true"
+url = "https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_1080p_h264.mov.zip"
+sha256 = ""
+
+[[clip]]
+name = "tos"
+enabled = "true"
+licence = "CC BY 3.0"
+variant = "sdr8"
+# The 1080p release is letterboxed to 1920x800.
+crop = "1920x800"
+targets = "1280x532 960x400"
+seek = "300"
+input = "tears_of_steel_1080p.mov"
+
+[[file]]
+clip = "tos"
+name = "tears_of_steel_1080p.mov.zip"
+unzip = "true"
+url = "https://download.blender.org/demo/movies/ToS/tears_of_steel_1080p.mov.zip"
+sha256 = ""
+
+# Sparks (Netflix Open Content), HDR10 image sequence: 16-bit RGB TIFF, 4096x2160, PQ, BT.2020.
+# The licence text shipped in the title's folder starts "Our open source content is available
+# under the Creative Commons Attribution 4.0 International Public License." (read 2026-12-10).
+[[clip]]
+name = "sparks"
+enabled = "true"
+licence = "CC BY 4.0"
+variant = "hlg"
+crop = "3840x2160"
+targets = "1920x1080"
+first = "2000"
+input = "SPARKS_HDR10_4K_2020_PQ_1000nits_%05d.tif"
+tags = "transferin=smpte2084:primariesin=2020"
+licence_file = "creative-commons-attribution-4-intl-public-license.txt"
+licence_line = "Creative Commons Attribution 4.0 International Public License"
+
+[[file]]
+clip = "sparks"
+name = "creative-commons-attribution-4-intl-public-license.txt"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/creative-commons-attribution-4-intl-public-license.txt"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02000.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02000.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02001.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02001.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02002.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02002.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02003.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02003.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02004.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02004.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02005.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02005.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02006.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02006.tif"
+sha256 = ""
+
+[[file]]
+clip = "sparks"
+name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02007.tif"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02007.tif"
+sha256 = ""

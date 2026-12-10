@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The scaler gate (docs/testing.md). Runs inside the `gate` image of .github/ci/Dockerfile:
-# makes the synthetic fixtures with ffmpeg, scales them with yuvscale (`gate`, examples/gate.rs)
-# and with zscale (the oracle) using the same filter and siting, and holds every frame to
-# PSNR >= 50 dB per plane and SSIMULACRA2 >= 90. Writes $OUT/summary.md and $OUT/cases.tsv
-# (text only) and exits non-zero on any miss.
+# The scaler gate (docs/gate.md). Runs inside the `gate` image of .github/ci/Dockerfile: makes the
+# fixtures with ffmpeg (synthetic, or from the real clips under $CLIPS), scales them with
+# yuvscale (`gate`, examples/gate.rs) and with an oracle using the same filter and sitings
+# (zscale; zscale on a 4:4:4 frame for odd luma; the f64 model for odd chroma), and holds every
+# frame to PSNR >= 50 dB per plane and SSIMULACRA2 >= 90. Writes $OUT/summary.md and
+# $OUT/cases.tsv (text), the worst-5 crops under $OUT/worst (PNG), and exits non-zero on any
+# miss.
 set -euo pipefail
 
 export OUT=${OUT:-/out}
@@ -11,12 +13,14 @@ export WORK=${WORK:-/tmp/gate}
 export FRAMES=8
 export PSNR_FLOOR=50
 export SSIM_FLOOR=90
+# Set: the real-clip run (ci.yml gate-clips), from the clips listed in $CLIPS/ready.tsv.
+CLIPS=${CLIPS:-}
 JOBS=${JOBS:-$(nproc)}
-mkdir -p "$OUT" "$WORK/res"
+mkdir -p "$OUT" "$WORK/res" "$WORK/crops"
 status=0
 
 {
-  echo "## Scaler gate"
+  if [ -n "$CLIPS" ]; then echo "## Scaler gate: real clips"; else echo "## Scaler gate"; fi
   echo
   echo '```'
   ffmpeg -hide_banner -version | head -n 1
@@ -37,9 +41,15 @@ else
 fi
 
 # gen SOURCE WxH VARIANT OUT: $FRAMES moving frames of a synthetic source, as 8-bit SDR (sdr8,
-# yuv420p), 10-bit SDR (sdr10, yuv420p10le) or 10-bit HLG BT.2020 limited range (hlg).
+# yuv420p), 10-bit SDR (sdr10, yuv420p10le) or 10-bit HLG BT.2020 limited range (hlg). An odd
+# size is made at the next even size and cropped (zscale refuses odd 4:2:0 sizes; crop does not).
 gen() {
-  local src=$1 size=$2 variant=$3 out=$4 lav vf fmt=yuv420p10le max=1023
+  local src=$1 size=$2 variant=$3 out=$4 lav vf fmt=yuv420p10le max=1023 crop=""
+  local w=${size%x*} h=${size#*x}
+  if [ $((w % 2 + h % 2)) -ne 0 ]; then
+    crop=",crop=$w:$h:0:0:exact=1"
+    size="$((w + w % 2))x$((h + h % 2))"
+  fi
   if [ "$variant" = sdr8 ]; then fmt=yuv420p; max=255; fi
   case $src in
     # Precision 6 keeps zoneplate's integer phase within range at 3840 wide; kx2 = ky2 = 32
@@ -67,27 +77,47 @@ gen() {
       *) vf="format=$fmt" ;;
     esac
   fi
-  ffmpeg -nostdin -v error -f lavfi -i "$lav" -frames:v "$FRAMES" -vf "$vf" -f rawvideo "$out"
+  ffmpeg -nostdin -v error -f lavfi -i "$lav" -frames:v "$FRAMES" -vf "$vf$crop" -f rawvideo "$out"
 }
 
-# case_run FIXTURE SRC DST VARIANT SOURCE FILTER: one case, written to $WORK/res as one
-# tab-separated line: variant, source, src, dst, filter, the lowest PSNR of Y, Cb and Cr over the
-# frames ("inf": identical), the lowest SSIMULACRA2, the share of identical samples and the
-# largest difference per plane, and pass or FAIL.
+# case_run FIXTURE SRC DST VARIANT SOURCE FILTER IN OUT LEG RANGE: one case, written to
+# $WORK/res as one tab-separated line (the columns of cases.tsv, below). LEG is zscale (4:2:0,
+# sitings IN to OUT), y444 (the Y planes in 4:4:4 frames against zscale) or model (the f64
+# model). RANGE is limited, or full for the full-range case. A case with any difference also
+# leaves the crops of its worst frame in $WORK/crops/NAME.
 case_run() {
-  local fx=$1 ss=$2 ds=$3 variant=$4 source=$5 filter=$6
-  local depth=10 pix=yuv420p10le matrix=709 zf=filter=spline36
+  local fx=$1 ss=$2 ds=$3 variant=$4 source=$5 filter=$6 cin=$7 cout=$8 leg=$9 range=${10}
+  local depth=10 pix=yuv420p10le matrix=709 zf=filter=spline36 layout=420
   if [ "$variant" = sdr8 ]; then depth=8; pix=yuv420p; fi
   if [ "$variant" = hlg ]; then matrix=2020_ncl; fi
   if [ "$filter" = lanczos ]; then zf=filter=lanczos:param_a=3; fi
-  local name="$variant-$source-$ss-$ds-$filter" dir
+  local name="$leg-$variant-$source-$ss-$ds-$filter-$cin-$cout-$range" dir
   dir=$(mktemp -d "$WORK/case.XXXXXX")
-  gate scale "$fx" "$dir/ours.yuv" "$ss" "$ds" "$depth" "$filter"
-  ffmpeg -nostdin -v error -filter_threads 1 -f rawvideo -pix_fmt "$pix" -s "$ss" -i "$fx" \
-    -vf "zscale=w=${ds%x*}:h=${ds#*x}:$zf:dither=none:chromalin=left:chromal=left:rangein=limited:range=limited" \
-    -f rawvideo -pix_fmt "$pix" "$dir/oracle.yuv"
+  local zs="zscale=w=${ds%x*}:h=${ds#*x}:$zf:dither=none:rangein=$range:range=$range"
+  gate scale "$fx" "$dir/ours.yuv" "$ss" "$ds" "$depth" "$filter" "$cin" "$cout"
+  case $leg in
+    zscale)
+      ffmpeg -nostdin -v error -filter_threads 1 -f rawvideo -pix_fmt "$pix" -s "$ss" -i "$fx" \
+        -vf "$zs:chromalin=$cin:chromal=$cout" -f rawvideo -pix_fmt "$pix" "$dir/oracle.yuv"
+      ;;
+    model)
+      gate scale "$fx" "$dir/oracle.yuv" "$ss" "$ds" "$depth" "$filter" "$cin" "$cout" --reference
+      ;;
+    y444)
+      # zimg checks divisibility only for subsampled planes, so odd luma goes through 4:4:4.
+      layout=444
+      pix=${pix/420/444}
+      gate y444 "$fx" "$dir/src444.yuv" "$ss" "$depth"
+      gate y444 "$dir/ours.yuv" "$dir/ours444.yuv" "$ds" "$depth"
+      mv "$dir/ours444.yuv" "$dir/ours.yuv"
+      ffmpeg -nostdin -v error -filter_threads 1 -f rawvideo -pix_fmt "$pix" -s "$ss" -i "$dir/src444.yuv" \
+        -vf "$zs" -f rawvideo -pix_fmt "$pix" "$dir/oracle.yuv"
+      rm -f "$dir/src444.yuv"
+      ;;
+    *) echo "unknown leg $leg" >&2; return 1 ;;
+  esac
   local same
-  same=$(gate cmp "$dir/ours.yuv" "$dir/oracle.yuv" "$ds" "$depth" | awk '{ print $2 "\t" $3 "\t" $4 "\t" $6 "\t" $7 "\t" $8 }')
+  same=$(gate cmp "$dir/ours.yuv" "$dir/oracle.yuv" "$ds" "$depth" "$layout" | awk '{ print $2 "\t" $3 "\t" $4 "\t" $6 "\t" $7 "\t" $8 }')
   ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/ours.yuv" \
     -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/oracle.yuv" \
     -lavfi "psnr=stats_file=$dir/psnr.log" -f null -
@@ -104,7 +134,7 @@ case_run() {
   local side
   for side in ours oracle; do
     ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/$side.yuv" \
-      -vf "zscale=matrixin=$matrix:rangein=limited:chromalin=left:filter=spline36,format=gbrp16le" \
+      -vf "zscale=matrixin=$matrix:rangein=$range:chromalin=$cout:filter=spline36,format=gbrp16le" \
       -pix_fmt rgb48be -start_number 0 "$dir/${side}_%04d.ppm"
   done
   local i ssim scores result=pass
@@ -122,82 +152,198 @@ case_run() {
       exit !ok }'; then
     result=FAIL
   fi
-  # Identity must be byte-equal to the source and to zscale.
-  if [ "$ss" = "$ds" ] && ! { cmp -s "$fx" "$dir/ours.yuv" && cmp -s "$dir/ours.yuv" "$dir/oracle.yuv"; }; then
+  if [ "$ss" = "$ds" ] && [ "$cin" = "$cout" ]; then
+    # Identity must be byte-equal to the source and to zscale.
+    if ! { cmp -s "$fx" "$dir/ours.yuv" && cmp -s "$dir/ours.yuv" "$dir/oracle.yuv"; }; then
+      result=FAIL
+    fi
+  elif [ "$ss" = "$ds" ]; then
+    # A siting change at the same size: luma byte-equal to the source and to zscale.
+    local ymax
+    ymax=$(gate cmp "$dir/ours.yuv" "$fx" "$ds" "$depth" | awk '{ print $6 }')
+    if [ "$ymax" != 0 ] || [ "$(printf '%s\n' "$same" | cut -f 4)" != 0 ]; then
+      result=FAIL
+    fi
+  fi
+  # Full range takes zimg's limited-range integer path, so it must be byte-equal too.
+  if [ "$range" = full ] && ! cmp -s "$dir/ours.yuv" "$dir/oracle.yuv"; then
     result=FAIL
   fi
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$variant" "$source" "$ss" "$ds" "$filter" \
-    "$psnr" "${ssim:-none}" "$same" "$result" > "$WORK/res/$name.tsv"
+  # The worst frame: lowest SSIMULACRA2, ties to the lowest plane PSNR.
+  local wf
+  wf=$(printf '%s\n' "$scores" | awk -v pl="$dir/psnr.log" '
+    BEGIN { while ((getline l < pl) > 0) { m = 1e9; n = split(l, f, " ")
+              for (i = 1; i <= n; i++) if (split(f[i], kv, ":") == 2 && kv[1] ~ /^psnr_[yuv]$/) {
+                v = kv[2] == "inf" ? 1e9 : kv[2] + 0; if (v < m) m = v }
+              p[k++] = m } }
+    NF { if (!seen || $1 + 0 < s || ($1 + 0 == s && p[NR - 1] < q)) { seen = 1; s = $1 + 0; q = p[NR - 1]; w = NR - 1 } }
+    END { print w + 0 }')
+  if printf '%s\n' "$same" | awk -F'\t' '{ exit !($4 + $5 + $6 > 0) }'; then
+    local cx cy cw ch c="$WORK/crops/$name"
+    read -r cx cy cw ch < <(gate window "$dir/ours.yuv" "$dir/oracle.yuv" "$ds" "$depth" "$layout" "$wf")
+    mkdir -p "$c"
+    local cut="trim=start_frame=$wf:end_frame=$((wf + 1)),crop=$cw:$ch:$cx:$cy"
+    ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/ours.yuv" \
+      -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/oracle.yuv" -filter_complex \
+      "[0]$cut,split[a][a2];[1]$cut,split[b][b2];[a2][b2]blend=all_mode=difference,lutyuv=y='min(val*8,maxval)':u='(maxval+1)/2':v='(maxval+1)/2'[d]" \
+      -map '[a]' -frames:v 1 -update 1 "$c/ours.png" \
+      -map '[b]' -frames:v 1 -update 1 "$c/oracle.png" \
+      -map '[d]' -frames:v 1 -update 1 "$c/diff-x8.png"
+    echo "frame $wf, window ${cw}x$ch at $cx,$cy" > "$c/where.txt"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$leg" "$variant" "$source" "$ss" "$ds" \
+    "$filter" "$cin>$cout" "$range" "$psnr" "${ssim:-none}" "$same" "$result" "$wf" > "$WORK/res/$name.tsv"
   rm -rf "$dir"
 }
 export -f case_run
 
-SOURCES="zoneplate testsrc2 mandelbrot noise gradients checker"
-declare -A TARGETS=(
-  [1280x720]="640x360 1280x360 1280x720"
-  [1920x1080]="1280x720 640x360"
-  [3840x2160]="1920x1080"
-  [1080x1920]="720x1280"
-  [1922x1082]="1920x1080"
-)
 expected=0
-for ss in 1280x720 1920x1080 3840x2160 1080x1920 1922x1082; do
-  for variant in sdr8 sdr10 hlg; do
-    : > "$WORK/cases.txt"
-    for source in $SOURCES; do
-      fx="$WORK/fx-$variant-$source-$ss.yuv"
-      gen "$source" "$ss" "$variant" "$fx"
-      for ds in ${TARGETS[$ss]}; do
-        for filter in lanczos spline36; do
-          echo "$fx $ss $ds $variant $source $filter" >> "$WORK/cases.txt"
-          expected=$((expected + 1))
-        done
-      done
-    done
-    echo "$ss $variant: $(wc -l < "$WORK/cases.txt") cases"
-    xargs -P "$JOBS" -L 1 bash -euo pipefail -c 'case_run "$@"' _ < "$WORK/cases.txt" || status=1
-    rm -f "$WORK"/fx-*.yuv
+# add FIXTURE SRC DST VARIANT SOURCE IN OUT LEG RANGE: one case per filter.
+add() {
+  local filter
+  for filter in lanczos spline36; do
+    echo "$1 $2 $3 $4 $5 $filter $6 $7 $8 $9" >> "$WORK/cases.txt"
+    expected=$((expected + 1))
   done
-done
+}
+# Runs the cases in cases.txt, then drops the fixtures.
+run_group() {
+  echo "$1: $(wc -l < "$WORK/cases.txt") cases"
+  xargs -P "$JOBS" -L 1 bash -euo pipefail -c 'case_run "$@"' _ < "$WORK/cases.txt" || status=1
+  rm -f "$WORK"/fx-*.yuv
+  : > "$WORK/cases.txt"
+}
+: > "$WORK/cases.txt"
 
-# An upscale request must fail with yuvscale's Upscale error.
-if gate scale /dev/null "$WORK/up.yuv" 640x360 1280x720 8 lanczos 2> "$WORK/up.err"; then
-  upscale="FAIL: an upscale was accepted"
-  status=1
-elif grep -q 'upscale' "$WORK/up.err"; then
-  upscale="pass: $(cat "$WORK/up.err")"
+if [ -z "$CLIPS" ]; then
+  SOURCES="zoneplate testsrc2 mandelbrot noise gradients checker"
+  declare -A TARGETS=(
+    [1280x720]="640x360 1280x360 1280x720"
+    [1920x1080]="1280x720 640x360"
+    [3840x2160]="1920x1080"
+    [1080x1920]="720x1280"
+    [1922x1082]="1920x1080"
+    [1281x721]="1280x720"
+    [1919x1079]="1918x1078"
+    [721x1281]="720x1280"
+  )
+  for ss in 1280x720 1920x1080 3840x2160 1080x1920 1922x1082 1281x721 1919x1079 721x1281; do
+    for variant in sdr8 sdr10 hlg; do
+      for source in $SOURCES; do
+        fx="$WORK/fx-$variant-$source-$ss.yuv"
+        gen "$source" "$ss" "$variant" "$fx"
+        for ds in ${TARGETS[$ss]}; do
+          case $ss in
+            1281x721 | 1919x1079 | 721x1281)
+              # Odd sizes: luma by zscale in a 4:4:4 frame, chroma by the f64 model.
+              add "$fx" "$ss" "$ds" "$variant" "$source" left left y444 limited
+              add "$fx" "$ss" "$ds" "$variant" "$source" left left model limited
+              ;;
+            *) add "$fx" "$ss" "$ds" "$variant" "$source" left left zscale limited ;;
+          esac
+        done
+        if [ "$variant" != sdr8 ] && [ "$ss" = 1920x1080 ]; then
+          # The five other sitings kept, and the conversions 1, 3, 4, 5 to 0.
+          for loc in center topleft top bottomleft bottom; do
+            add "$fx" "$ss" 1280x720 "$variant" "$source" "$loc" "$loc" zscale limited
+          done
+          for loc in center top bottomleft bottom; do
+            add "$fx" "$ss" 1280x720 "$variant" "$source" "$loc" left zscale limited
+          done
+        fi
+        if [ "$variant" != sdr8 ] && [ "$ss" = 1280x720 ]; then
+          # The conversions at the same size: luma copied, chroma resampled.
+          for loc in center top bottomleft bottom; do
+            add "$fx" "$ss" 1280x720 "$variant" "$source" "$loc" left zscale limited
+          done
+        fi
+        if [ "$variant" = sdr8 ] && [ "$ss" = 1920x1080 ]; then
+          add "$fx" "$ss" 1280x720 "$variant" "$source" left left zscale full
+        fi
+      done
+      run_group "$ss $variant"
+    done
+  done
+
+  # An upscale request must fail with yuvscale's Upscale error.
+  if gate scale /dev/null "$WORK/up.yuv" 640x360 1280x720 8 lanczos left left 2> "$WORK/up.err"; then
+    upscale="FAIL: an upscale was accepted"
+    status=1
+  elif grep -q 'upscale' "$WORK/up.err"; then
+    upscale="pass: $(cat "$WORK/up.err")"
+  else
+    upscale="FAIL: $(cat "$WORK/up.err")"
+    status=1
+  fi
 else
-  upscale="FAIL: $(cat "$WORK/up.err")"
-  status=1
+  # Real clips: ready.tsv (tests/gate/fetch-clips.sh) lists the fetched, hash- and
+  # licence-checked clips, tab-separated: name, variant, crop size, targets (space-separated),
+  # seek seconds and first image number ("-" for the one not used), input file or image
+  # pattern, input tags of an HLG conversion ("-" for none).
+  upscale="not run (real clips)"
+  while IFS=$'\t' read -r name variant crop targets seek first input tags; do
+    fx="$WORK/fx-$name.yuv"
+    vf="crop=${crop%x*}:${crop#*x}"
+    if [ "$variant" = hlg ]; then
+      vf+=",format=gbrp16le,zscale=$tags:transfer=arib-std-b67:primaries=2020:matrix=2020_ncl:range=limited:chromal=left,format=yuv420p10le"
+    else
+      vf+=",format=yuv420p"
+    fi
+    if [ "$first" != - ]; then
+      ffmpeg -nostdin -v error -start_number "$first" -i "$CLIPS/$input" -frames:v "$FRAMES" -vf "$vf" -f rawvideo "$fx"
+    else
+      ffmpeg -nostdin -v error -ss "$seek" -i "$CLIPS/$input" -frames:v "$FRAMES" -vf "$vf" -f rawvideo "$fx"
+    fi
+    for ds in $targets; do
+      add "$fx" "$crop" "$ds" "$variant" "$name" left left zscale limited
+    done
+    run_group "$name"
+  done < "$CLIPS/ready.tsv"
 fi
 
-# Columns of cases.tsv: 1 variant, 2 source, 3 src, 4 dst, 5 filter, 6-8 PSNR Y Cb Cr,
-# 9 SSIMULACRA2, 10-12 identical % Y Cb Cr, 13-15 largest difference Y Cb Cr, 16 result.
+# Columns of cases.tsv: 1 leg, 2 variant, 3 source, 4 src, 5 dst, 6 filter, 7 sitings in>out,
+# 8 range, 9-11 PSNR Y Cb Cr, 12 SSIMULACRA2, 13-15 identical % Y Cb Cr, 16-18 largest
+# difference Y Cb Cr, 19 result, 20 worst frame.
 cat "$WORK"/res/*.tsv 2>/dev/null | sort > "$OUT/cases.tsv" || true
 total=$(wc -l < "$OUT/cases.tsv")
-misses=$(awk -F'\t' '$16 != "pass"' "$OUT/cases.tsv" | wc -l)
-if [ "$total" -ne "$expected" ] || [ "$misses" -ne 0 ]; then status=1; fi
+misses=$(awk -F'\t' '$19 != "pass"' "$OUT/cases.tsv" | wc -l)
+if [ "$total" -ne "$expected" ] || [ "$misses" -ne 0 ] || [ "$expected" -eq 0 ]; then status=1; fi
 # The default-filter rule (docs/design.md section 10): Lanczos-3 if all its cases pass, else
 # spline36 if all of its pass.
-all_pass() { awk -F'\t' -v f="$1" '$5 == f && $16 != "pass" { bad = 1 } END { exit bad }' "$OUT/cases.tsv"; }
+all_pass() { awk -F'\t' -v f="$1" '$6 == f && $19 != "pass" { bad = 1 } END { exit bad }' "$OUT/cases.tsv"; }
 if all_pass lanczos; then pick=lanczos3; elif all_pass spline36; then pick=spline36; else pick="none (both filters miss)"; fi
+
+# The worst 5 cases with a difference (lowest SSIMULACRA2, ties to the lowest plane PSNR): the
+# crops of their worst frame, ours, the oracle's and the difference times 8.
+mkdir -p "$OUT/worst"
+worst=0
+while read -r name; do
+  if [ "$worst" -lt 5 ] && [ -d "$WORK/crops/$name" ]; then
+    cp -r "$WORK/crops/$name" "$OUT/worst/$name"
+    worst=$((worst + 1))
+  fi
+done < <(awk -F'\t' '
+  function lo(a, b) { a = a == "inf" ? 1e9 : a + 0; b = b == "inf" ? 1e9 : b + 0; return a < b ? a : b }
+  { print $12 "\t" lo(lo($9, $10), $11) "\t" $1 "-" $2 "-" $3 "-" $4 "-" $5 "-" $6 "-" $7 "-" $8 }' "$OUT/cases.tsv" \
+  | sed 's/>/-/' | sort -t$'\t' -k1,1g -k2,2g | cut -f 3)
 
 {
   if [ "$status" -eq 0 ]; then echo "**Result: pass**"; else echo "**Result: FAIL**"; fi
   echo
-  echo "- Cases: $total of $expected, $misses below a floor (PSNR >= $PSNR_FLOOR dB per plane, SSIMULACRA2 >= $SSIM_FLOOR, identity byte-equal)."
+  echo "- Cases: $total of $expected, $misses below a floor (PSNR >= $PSNR_FLOOR dB per plane, SSIMULACRA2 >= $SSIM_FLOOR, identity byte-equal, luma byte-equal at a siting change of the same size, full range byte-equal)."
   echo "- Upscale request: $upscale"
   echo "- Default filter by the rule: $pick"
+  echo "- Crops of the worst cases with a difference (gate-worst artifact): $worst"
   awk -F'\t' '
     function lo(x, cur) { return (x != "inf" && (cur == "" || x + 0 < cur + 0)) ? x : cur }
-    { for (i = 6; i <= 8; i++) p = lo($i, p); s = lo($9, s)
-      for (i = 10; i <= 12; i++) { same = lo($i, same); if ($(i + 3) + 0 > d) d = $(i + 3) + 0 } }
+    { for (i = 9; i <= 11; i++) p = lo($i, p); s = lo($12, s)
+      for (i = 13; i <= 15; i++) { same = lo($i, same); if ($(i + 3) + 0 > d) d = $(i + 3) + 0 } }
     END { printf "- Lowest PSNR %s dB (blank: all identical), lowest SSIMULACRA2 %s, lowest identical share %s%%, largest difference %d.\n", p, s, same, d }' "$OUT/cases.tsv"
   echo
-  echo "| variant | source | size | filter | PSNR Y | Cb | Cr | SSIMULACRA2 | identical Y % | Cb % | Cr % | max diff Y | Cb | Cr | result |"
-  echo "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
-  awk -F'\t' '{ printf "| %s | %s | %s to %s | %s |", $1, $2, $3, $4, $5
-                for (i = 6; i <= 16; i++) printf " %s |", $i; print "" }' "$OUT/cases.tsv"
+  echo "| leg | variant | source | size | filter | sitings | range | PSNR Y | Cb | Cr | SSIMULACRA2 | identical Y % | Cb % | Cr % | max diff Y | Cb | Cr | result |"
+  echo "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+  awk -F'\t' '{ printf "| %s | %s | %s | %s to %s | %s | %s | %s |", $1, $2, $3, $4, $5, $6, $7, $8
+                for (i = 9; i <= 19; i++) printf " %s |", $i; print "" }' "$OUT/cases.tsv"
 } | tee -a "$OUT/summary.md"
 
 exit "$status"

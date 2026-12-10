@@ -1,15 +1,23 @@
 name: ci
-on: { pull_request: {}, push: { branches: [main] }, workflow_dispatch: {} }
+on:
+  pull_request: {}
+  push: { branches: [main] }
+  workflow_dispatch: {}
+  # Weekly, for gate-clips.
+  schedule: [{ cron: "17 4 * * 1" }]
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  # Only a PR's runs cancel each other: a merge must not cancel a running gate-clips, and a push
+  # to main does not wait for a scheduled one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # The checks run inside .github/ci/Dockerfile with BuildKit on the runner. The layers are saved to
   # the Actions cache (one scope per job). Only main and dispatch runs export: a PR's cache is
   # scoped to its ref, so no other PR could read it.
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -26,9 +34,11 @@ jobs:
           cache-from: type=gha,scope=yuvscale-rs-test
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=yuvscale-rs-test' || '' }}
 
-  # The scaler gate (docs/testing.md): yuvscale against zscale on synthetic fixtures, PSNR and
-  # SSIMULACRA2 floors per frame. Only text reports are uploaded.
+  # The scaler gate (docs/gate.md): yuvscale against zscale (and the f64 model for odd chroma) on
+  # synthetic fixtures, PSNR and SSIMULACRA2 floors per frame. Uploads the text reports and the
+  # worst-5 crops (PNG).
   gate:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -57,6 +67,75 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: gate-report
-          path: gate-out
+          path: |
+            gate-out/summary.md
+            gate-out/cases.tsv
+          retention-days: 14
+          if-no-files-found: ignore
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-worst
+          path: gate-out/worst
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # The gate on real clips (docs/gate.md): on main, by dispatch and weekly, never on a PR. The
+  # clips are fetched on the runner (sha256-pinned, licence-checked) and kept by actions/cache,
+  # keyed on tests/gate/clips.toml.
+  gate-clips:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false, persist-credentials: false }
+      # Restore and save apart, so the fetched, hash-checked files are cached even if the gate fails.
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: clips
+          key: gate-clips-${{ hashFiles('tests/gate/clips.toml') }}
+      - name: Fetch clips
+        run: bash tests/gate/fetch-clips.sh tests/gate/clips.toml clips
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: clips
+          key: gate-clips-${{ hashFiles('tests/gate/clips.toml') }}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: .github/ci/Dockerfile
+          target: gate
+          load: true
+          push: false
+          tags: yuvscale-gate:local
+          cache-from: type=gha,scope=yuvscale-rs-gate
+      - name: Gate
+        run: |
+          mkdir -p gate-out
+          docker run --rm -e CLIPS=/clips -v "$PWD/clips:/clips:ro" -v "$PWD/gate-out:/out" yuvscale-gate:local
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f clips/report.md ]; then { echo "## Clips"; echo; cat clips/report.md; echo; } >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f gate-out/summary.md ]; then cat gate-out/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-clips-report
+          path: |
+            gate-out/summary.md
+            gate-out/cases.tsv
+            clips/report.md
+          retention-days: 14
+          if-no-files-found: ignore
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-clips-worst
+          path: gate-out/worst
           retention-days: 14
           if-no-files-found: ignore

@@ -1,15 +1,22 @@
-//! yuvscale's side of the scaler gate (`tests/gate/gate.sh`, `docs/testing.md`). Raw planar
-//! 4:2:0 frames: `u8` at depth 8, little-endian `u16` at depth 10.
+//! yuvscale's side of the scaler gate (`tests/gate/gate.sh`, `docs/gate.md`). Raw planar frames:
+//! `u8` at depth 8, little-endian `u16` at depth 10; 4:2:0 unless a LAYOUT of `444` is given.
 //!
 //! ```text
-//! gate scale SRC DST WxH wxh DEPTH FILTER   scales every frame of SRC (WxH) into DST (wxh)
-//! gate cmp A B wxh DEPTH                    per plane (Y, Cb, Cr) over all frames: the share of
-//!                                           identical samples in percent, then the largest
-//!                                           difference: "same Y Cb Cr max Y Cb Cr"
+//! gate scale SRC DST WxH wxh DEPTH FILTER IN OUT [--reference]
+//!                                     scales every 4:2:0 frame of SRC (WxH, siting IN) into DST
+//!                                     (wxh, siting OUT); --reference runs the f64 model instead
+//! gate y444 SRC DST WxH DEPTH         rewrites each 4:2:0 frame as 4:4:4: the same Y plane and
+//!                                     neutral chroma (128 or 512)
+//! gate cmp A B wxh DEPTH [LAYOUT]     per plane (Y, Cb, Cr) over all frames: the share of
+//!                                     identical samples in percent, then the largest
+//!                                     difference: "same Y Cb Cr max Y Cb Cr"
+//! gate window A B wxh DEPTH LAYOUT N  the crop window of frame N: "x y w h", at most 256x256,
+//!                                     centred on the first largest luma difference, even x and y
 //! ```
 //!
-//! FILTER is `lanczos` (Lanczos-3) or `spline36`; the siting is `Left`. A target larger than the
-//! source fails with yuvscale's `Upscale` error before any file is read.
+//! FILTER is `lanczos` (Lanczos-3) or `spline36`. IN and OUT are zscale's siting names: `left`,
+//! `center`, `topleft`, `top`, `bottomleft`, `bottom`. A target larger than the source fails
+//! with yuvscale's `Upscale` error before any file is read.
 
 use std::error::Error;
 use std::fs::File;
@@ -22,12 +29,15 @@ type Res<T> = Result<T, Box<dyn Error>>;
 /// A sample type as stored in a raw file.
 trait Raw: Sample + Default + Into<i64> {
     const BYTES: usize;
+    /// Neutral chroma.
+    const NEUTRAL: Self;
     fn get(b: &[u8]) -> Vec<Self>;
     fn put(s: &[Self], out: &mut Vec<u8>);
 }
 
 impl Raw for u8 {
     const BYTES: usize = 1;
+    const NEUTRAL: u8 = 128;
     fn get(b: &[u8]) -> Vec<u8> {
         b.to_vec()
     }
@@ -38,6 +48,7 @@ impl Raw for u8 {
 
 impl Raw for u16 {
     const BYTES: usize = 2;
+    const NEUTRAL: u16 = 512;
     fn get(b: &[u8]) -> Vec<u16> {
         b.as_chunks::<2>()
             .0
@@ -55,9 +66,13 @@ fn size(s: &str) -> Res<(usize, usize)> {
     Ok((w.parse()?, h.parse()?))
 }
 
-/// Samples of each plane of a `w x h` 4:2:0 frame.
-fn planes((w, h): (usize, usize)) -> [usize; 3] {
-    let c = w.div_ceil(2) * h.div_ceil(2);
+/// Samples of each plane of a `w x h` frame, 4:2:0 or 4:4:4 (`y444`).
+fn planes((w, h): (usize, usize), y444: bool) -> [usize; 3] {
+    let c = if y444 {
+        w * h
+    } else {
+        w.div_ceil(2) * h.div_ceil(2)
+    };
     [w * h, c, c]
 }
 
@@ -65,12 +80,33 @@ fn strides((w, _): (usize, usize)) -> [usize; 3] {
     [w, w.div_ceil(2), w.div_ceil(2)]
 }
 
-/// Scales every frame of `src` into `dst`; returns the frame count.
-fn scale_file<S: Raw>(src: &str, dst: &str, spec: &Spec) -> Res<u64> {
+fn siting(s: &str) -> Res<ChromaLoc> {
+    Ok(match s {
+        "left" => ChromaLoc::Left,
+        "center" => ChromaLoc::Center,
+        "topleft" => ChromaLoc::TopLeft,
+        "top" => ChromaLoc::Top,
+        "bottomleft" => ChromaLoc::BottomLeft,
+        "bottom" => ChromaLoc::Bottom,
+        _ => return Err(format!("unknown siting {s}").into()),
+    })
+}
+
+fn layout(s: &str) -> Res<bool> {
+    match s {
+        "420" => Ok(false),
+        "444" => Ok(true),
+        _ => Err("the layout is 420 or 444".into()),
+    }
+}
+
+/// Scales every frame of `src` into `dst` with yuvscale, or with its f64 model (`reference`);
+/// returns the frame count.
+fn scale_file<S: Raw>(src: &str, dst: &str, spec: &Spec, reference: bool) -> Res<u64> {
     let limits = Limits::default();
     let cancel = AtomicBool::new(false);
     let mut scaler = Scaler::new(spec, &limits, &cancel)?;
-    let sn = planes(spec.src);
+    let sn = planes(spec.src, false);
     let frame = (sn.iter().sum::<usize>() * S::BYTES) as u64;
     let len = std::fs::metadata(src)?.len();
     if len == 0 || !len.is_multiple_of(frame) {
@@ -79,7 +115,7 @@ fn scale_file<S: Raw>(src: &str, dst: &str, spec: &Spec) -> Res<u64> {
     let mut r = BufReader::new(File::open(src)?);
     let mut w = BufWriter::new(File::create(dst)?);
     let mut raw = vec![0u8; frame as usize];
-    let mut out = planes(spec.dst).map(|n| vec![S::default(); n]);
+    let mut out = planes(spec.dst, false).map(|n| vec![S::default(); n]);
     let mut bytes = Vec::new();
     for _ in 0..len / frame {
         r.read_exact(&mut raw)?;
@@ -99,7 +135,11 @@ fn scale_file<S: Raw>(src: &str, dst: &str, spec: &Spec) -> Res<u64> {
             w: spec.dst.0,
             h: spec.dst.1,
         };
-        scaler.scale(&mut dst, &src, &limits, &cancel)?;
+        if reference {
+            yuvscale::reference(spec, &mut dst, &src)?;
+        } else {
+            scaler.scale(&mut dst, &src, &limits, &cancel)?;
+        }
         bytes.clear();
         for p in &out {
             S::put(p, &mut bytes);
@@ -110,14 +150,39 @@ fn scale_file<S: Raw>(src: &str, dst: &str, spec: &Spec) -> Res<u64> {
     Ok(len / frame)
 }
 
-/// Prints the share of identical samples and the largest difference per plane.
-fn cmp_files<S: Raw>(a: &str, b: &str, d: (usize, usize)) -> Res<()> {
+/// Rewrites each 4:2:0 frame of `src` as a 4:4:4 frame with the same Y plane and neutral chroma.
+fn y444_file<S: Raw>(src: &str, dst: &str, d: (usize, usize)) -> Res<()> {
+    let n = planes(d, false);
+    let frame = n.iter().sum::<usize>() * S::BYTES;
+    let data = std::fs::read(src)?;
+    if data.is_empty() || !data.len().is_multiple_of(frame) {
+        return Err(format!("{src}: not a whole number of frames").into());
+    }
+    let mut neutral = Vec::new();
+    S::put(&vec![S::NEUTRAL; 2 * n[0]], &mut neutral);
+    let mut out = Vec::new();
+    for f in data.chunks(frame) {
+        out.extend_from_slice(&f[..n[0] * S::BYTES]);
+        out.extend_from_slice(&neutral);
+    }
+    std::fs::write(dst, out)?;
+    Ok(())
+}
+
+/// Both files as samples, checked to be the same whole number of frames of `frame` samples.
+fn read_pair<S: Raw>(a: &str, b: &str, frame: usize) -> Res<(Vec<S>, Vec<S>)> {
     let (a, b) = (S::get(&std::fs::read(a)?), S::get(&std::fs::read(b)?));
-    let n = planes(d);
-    let frame: usize = n.iter().sum();
     if a.len() != b.len() || a.is_empty() || !a.len().is_multiple_of(frame) {
         return Err("the files differ in length or are not whole frames".into());
     }
+    Ok((a, b))
+}
+
+/// Prints the share of identical samples and the largest difference per plane.
+fn cmp_files<S: Raw>(a: &str, b: &str, d: (usize, usize), y444: bool) -> Res<()> {
+    let n = planes(d, y444);
+    let frame: usize = n.iter().sum();
+    let (a, b) = read_pair::<S>(a, b, frame)?;
     let (mut same, mut total, mut max) = ([0u64; 3], [0u64; 3], [0i64; 3]);
     for (fa, fb) in a.chunks(frame).zip(b.chunks(frame)) {
         for (i, (&x, &y)) in fa.iter().zip(fb).enumerate() {
@@ -148,6 +213,35 @@ fn cmp_files<S: Raw>(a: &str, b: &str, d: (usize, usize)) -> Res<()> {
     Ok(())
 }
 
+/// Prints the crop window of frame `nth`: at most 256x256, centred on the first largest luma
+/// difference, clamped to the frame, with even `x` and `y`.
+fn window_files<S: Raw>(
+    a: &str,
+    b: &str,
+    (w, h): (usize, usize),
+    y444: bool,
+    nth: usize,
+) -> Res<()> {
+    let n = planes((w, h), y444);
+    let frame: usize = n.iter().sum();
+    let (a, b) = read_pair::<S>(a, b, frame)?;
+    let at = nth * frame;
+    let ya = a.get(at..at + n[0]).ok_or("no such frame")?;
+    let yb = b.get(at..at + n[0]).ok_or("no such frame")?;
+    let (mut best, mut peak) = (0i64, 0usize);
+    for (i, (&x, &y)) in ya.iter().zip(yb).enumerate() {
+        let (x, y): (i64, i64) = (x.into(), y.into());
+        if (x - y).abs() > best {
+            (best, peak) = ((x - y).abs(), i);
+        }
+    }
+    let (cw, ch) = (w.min(256), h.min(256));
+    let x = (peak % w).saturating_sub(cw / 2).min(w - cw) & !1;
+    let y = (peak / w).saturating_sub(ch / 2).min(h - ch) & !1;
+    println!("{x} {y} {cw} {ch}");
+    Ok(())
+}
+
 fn depth(s: &str) -> Res<u32> {
     match s {
         "8" => Ok(8),
@@ -158,9 +252,12 @@ fn depth(s: &str) -> Res<u32> {
 
 fn run() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let reference = args.contains(&"--reference");
+    args.retain(|&a| a != "--reference");
+    let eight = |bits: &str| depth(bits).map(|d| d == 8);
     match args[..] {
-        ["scale", src, dst, s, d, bits, filter] => {
+        ["scale", src, dst, s, d, bits, filter, cin, cout] => {
             let filter = match filter {
                 "lanczos" => Filter::Lanczos3,
                 "spline36" => Filter::Spline36,
@@ -171,25 +268,49 @@ fn run() -> Res<()> {
                 dst: size(d)?,
                 depth: depth(bits)?,
                 filter,
-                chroma: ChromaLoc::Left,
-                dst_chroma: ChromaLoc::Left,
+                chroma: siting(cin)?,
+                dst_chroma: siting(cout)?,
             };
             let frames = if spec.depth == 8 {
-                scale_file::<u8>(src, dst, &spec)?
+                scale_file::<u8>(src, dst, &spec, reference)?
             } else {
-                scale_file::<u16>(src, dst, &spec)?
+                scale_file::<u16>(src, dst, &spec, reference)?
             };
             eprintln!("{src} -> {dst}: {frames} frames");
             Ok(())
         }
-        ["cmp", a, b, d, bits] => {
-            if depth(bits)? == 8 {
-                cmp_files::<u8>(a, b, size(d)?)
+        ["y444", src, dst, s, bits] => {
+            if eight(bits)? {
+                y444_file::<u8>(src, dst, size(s)?)
             } else {
-                cmp_files::<u16>(a, b, size(d)?)
+                y444_file::<u16>(src, dst, size(s)?)
             }
         }
-        _ => Err("usage: gate scale SRC DST WxH wxh DEPTH FILTER | gate cmp A B wxh DEPTH".into()),
+        ["cmp", a, b, d, bits, ref l @ ..] if l.len() <= 1 => {
+            let y444 = match l {
+                [l] => layout(l)?,
+                _ => false,
+            };
+            if eight(bits)? {
+                cmp_files::<u8>(a, b, size(d)?, y444)
+            } else {
+                cmp_files::<u16>(a, b, size(d)?, y444)
+            }
+        }
+        ["window", a, b, d, bits, l, nth] => {
+            let (d, l, nth) = (size(d)?, layout(l)?, nth.parse()?);
+            if eight(bits)? {
+                window_files::<u8>(a, b, d, l, nth)
+            } else {
+                window_files::<u16>(a, b, d, l, nth)
+            }
+        }
+        _ => Err(
+            "usage: gate scale SRC DST WxH wxh DEPTH FILTER IN OUT [--reference] | \
+                  gate y444 SRC DST WxH DEPTH | gate cmp A B wxh DEPTH [LAYOUT] | \
+                  gate window A B wxh DEPTH LAYOUT N"
+                .into(),
+        ),
     }
 }
 

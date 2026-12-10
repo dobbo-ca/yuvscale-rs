@@ -3,8 +3,9 @@
 Downscaler for planar Y'CbCr 4:2:0 video frames, 8-bit and 10-bit, in pure Rust. MIT licensed.
 
 Status: first release in progress. This version has the scalar kernel for depth 8 (`u8` or `u16`
-samples) and depth 10 (`u16`), both filters and `Left` chroma siting, held to ffmpeg's `zscale`
-by the CI gate. The other sitings, the odd-size gate legs, SIMD and threads follow; the plan is in
+samples) and depth 10 (`u16`), both filters, all six chroma sitings and siting conversion, held
+to ffmpeg's `zscale` by the CI gate (odd sizes: luma against zscale on 4:4:4 frames, chroma
+against the crate's f64 model). SIMD and threads follow; the plan is in
 [docs/design.md](docs/design.md) (section 14).
 
 - Separable Lanczos-3 or spline36, the definitions of zimg (the library behind ffmpeg's `zscale`).
@@ -27,7 +28,8 @@ or call `yuvscale::scale` once. The crate documentation has an example.
 | Type | What |
 |---|---|
 | `Frame420`, `Frame420Mut` | borrowed planes Y, Cb, Cr with strides in samples; chroma is `ceil(w / 2) x ceil(h / 2)` |
-| `Spec` | source and target luma sizes, depth (8 or 10), `Filter`, `ChromaLoc` |
+| `Spec` | source and target luma sizes, depth (8 or 10), `Filter`, source and target `ChromaLoc` (`chroma`, `dst_chroma`) |
+| `ChromaLoc` | the six H.273 sitings; `ChromaLoc::from_h273(code)` |
 | `Scaler` | the taps and the intermediate plane of one `Spec` |
 | `Limits` | `max_pixels`, `max_alloc` ([docs/limits.md](docs/limits.md)) |
 | `Error` | `Invalid`, `Upscale`, `PixelLimit`, `AllocLimit`, `OutOfMemory`, `Cancelled` |
@@ -39,6 +41,7 @@ A caller that rounds a long side to an even number must round a tie down: `1281x
 
 - [docs/design.md](docs/design.md): decisions, geometry, arithmetic, the gate, the plan.
 - [docs/limits.md](docs/limits.md): resource limits, errors and cancellation.
-- [docs/testing.md](docs/testing.md): the unit tests and the CI gate.
+- [docs/testing.md](docs/testing.md): the unit tests and the CI jobs.
+- [docs/gate.md](docs/gate.md): the scaler gate against zscale, its cases, clips and artifacts.
 
 `NOTICE` holds the fdlibm and musl notices for the port of `sin` in `src/sin.rs`.

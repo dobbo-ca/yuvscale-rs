@@ -72,15 +72,18 @@ pub(crate) struct Geom {
 }
 
 impl Geom {
-    /// From the active extents `a_s`, `a_d` and the active origin `o` (the same on both sides).
-    pub(crate) fn new(n_s: usize, n_d: usize, a_s: f64, a_d: f64, o: f64) -> Geom {
+    /// From the active extents `a_s`, `a_d` and the active origins `o_s` (source siting) and
+    /// `o_d` (target siting): zimg's `shift = o_s - o_d / r`. The axis is copied when the size,
+    /// the extent and the position are all unchanged (`shift == 0`), as zimg's `resize.cpp` does.
+    pub(crate) fn new(n_s: usize, n_d: usize, a_s: f64, a_d: f64, o_s: f64, o_d: f64) -> Geom {
         let r = a_d / a_s;
+        let shift = o_s - o_d / r;
         Geom {
             n_s,
             n_d,
-            shift: o - o / r,
+            shift,
             width: a_s * (n_d as f64 / a_d),
-            skip: n_s == n_d && a_s == a_d,
+            skip: n_s == n_d && a_s == a_d && shift == 0.0,
         }
     }
 
@@ -287,23 +290,30 @@ mod tests {
         assert_eq!(row(&l, 31).0, 26);
     }
 
-    /// Luma and left-sited chroma geometry of a luma size pair.
-    fn geoms(s: usize, d: usize) -> [Geom; 2] {
-        [
-            Geom::new(s, d, s as f64, d as f64, 0.0),
+    /// Luma and chroma geometry of a luma size pair: chroma kept at left (0.25 to 0.25), centre
+    /// to left (0 to 0.25) and bottom to centre (-0.25 to 0, a vertical conversion to left).
+    fn geoms(s: usize, d: usize) -> [Geom; 4] {
+        let chroma = |o_s: f64, o_d: f64| {
             Geom::new(
                 s.div_ceil(2),
                 d.div_ceil(2),
                 s as f64 * 0.5,
                 d as f64 * 0.5,
-                0.25,
-            ),
+                o_s,
+                o_d,
+            )
+        };
+        [
+            Geom::new(s, d, s as f64, d as f64, 0.0, 0.0),
+            chroma(0.25, 0.25),
+            chroma(0.0, 0.25),
+            chroma(-0.25, 0.0),
         ]
     }
 
     /// Every row sums to `2^14`, reads inside the source, has its largest `|c|` positive (ratios up
     /// to 32:1), and `sum |c| <= 2^15`, so `|acc| <= 2^30` for biased 16-bit samples. All pairs up to 64, and a
-    /// spread of pairs up to 65536. Prints the largest `sum |c|` seen.
+    /// spread of pairs up to 65536, kept and converted sitings. Prints the largest `sum |c|` seen.
     #[test]
     fn rows_sum_fit_and_bound() {
         let flag = AtomicBool::new(false);
