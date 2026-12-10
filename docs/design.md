@@ -231,7 +231,10 @@ range at the same depth, zimg reinterprets them as limited, so it takes the same
 
 The residual tap: zimg 3.0.5 compares `abs(c)` with the signed running value, master compares
 `abs(c)` with `abs` of it. Both pick the first tap with the largest `|c|` when that tap is positive,
-which it always is for these two filters; a tap test checks it (section 11).
+which it is for these two filters up to 32:1; a tap test checks it (section 11). At extreme ratios
+(a target of 1 or 2 samples from a source above about 128) the clamped kernel tail makes a negative
+edge tap the largest, so 3.0.5 and master put the residual on different taps there; this crate
+follows 3.0.5.
 
 | Not matched | Why | Expected effect against zscale |
 |---|---|---|
@@ -527,7 +530,7 @@ can switch the default with one line if it finds spline36 better.
 
 | Test | What |
 |---|---|
-| Taps | every row sums to `2^14`; indices in range; the overflow bound; the largest-`abs(c)` tap of every row is positive; golden hash of tap tables (x86_64 and aarch64) |
+| Taps | every row sums to `2^14`; indices in range; the overflow bound; the largest-`abs(c)` tap of every row is positive (ratios up to 32:1); golden hash of tap tables (x86_64 and aarch64) |
 | Constant planes (DC) | any constant stays exactly constant (taps sum to `2^14`), every size, depth, filter, and every source and target siting pair |
 | Identity | target = source with the siting unchanged gives the input byte for byte (8 and 10 bit, odd and even, out-of-range `u16` included) |
 | Siting change at identity | same size, sitings 1, 3, 4, 5 to 0: luma byte for byte, chroma within the f64 model's bound (zscale checks it in the gate, section 10) |

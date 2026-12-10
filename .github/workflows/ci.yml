@@ -1,0 +1,62 @@
+name: ci
+on: { pull_request: {}, push: { branches: [main] }, workflow_dispatch: {} }
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # The checks run inside .github/ci/Dockerfile with BuildKit on the runner. The layers are saved to
+  # the Actions cache (one scope per job). Only main and dispatch runs export: a PR's cache is
+  # scoped to its ref, so no other PR could read it.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false, persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: .github/ci/Dockerfile
+          target: ci
+          push: false
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=yuvscale-rs-test
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=yuvscale-rs-test' || '' }}
+
+  # The scaler gate (docs/testing.md): yuvscale against zscale on synthetic fixtures, PSNR and
+  # SSIMULACRA2 floors per frame. Only text reports are uploaded.
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false, persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: .github/ci/Dockerfile
+          target: gate
+          load: true
+          push: false
+          tags: yuvscale-gate:local
+          cache-from: type=gha,scope=yuvscale-rs-gate
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=yuvscale-rs-gate' || '' }}
+      # docker run, not a RUN layer: a BuildKit cache hit would skip the gate.
+      - name: Gate
+        run: |
+          mkdir -p gate-out
+          docker run --rm -v "$PWD/gate-out:/out" yuvscale-gate:local
+      - name: Job summary
+        if: always()
+        run: if [ -f gate-out/summary.md ]; then cat gate-out/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-report
+          path: gate-out
+          retention-days: 14
+          if-no-files-found: ignore
