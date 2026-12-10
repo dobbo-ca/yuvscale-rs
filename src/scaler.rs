@@ -385,6 +385,7 @@ pub fn scale<S: Sample>(
 mod tests {
     use super::*;
     use crate::CANCEL_AT;
+    use crate::sealed::Sealed;
 
     const FILTERS: [Filter; 2] = [Filter::Lanczos3, Filter::Spline36];
 
