@@ -17,7 +17,7 @@ are a video transcoder and its independent verification gate (planned crates `vi
 | 4 | Scale in the coded (non-linear) domain, the same for SDR, HLG and PQ | The oracle does exactly this; linear-light scaling would need the transfer and would not match it |
 | 5 | Two filters, Lanczos-3 and spline36, both with zimg's definitions | The gate compares each with zscale using the same filter |
 | 6 | Default filter: Lanczos-3, unless it fails the gate where spline36 passes | Sharper; the rule is mechanical (section 10) |
-| 7 | Chroma siting from the source, six values (H.273 types 0 to 5); output siting = input siting | The copy keeps the source's signalled siting |
+| 7 | Chroma siting in and out, six values each (H.273 types 0 to 5); the output siting may differ from the input's, in the same pass, also at the same size | The users keep left and top-left and resample every other known siting to left, which AV1 can signal (section 4) |
 | 8 | zimg's sample-position maths, including chroma offsets and edge mirroring | Needed to match zscale to within rounding |
 | 9 | zimg's integer path: Q14 `i16` taps with zimg's error diffusion, `i32` sums, `u16` intermediate at the working depth (16 for 8-bit input, 10 for 10-bit) | Bit-exact with zscale is the aim, not just "close" |
 | 10 | Pass order per plane by zimg's cost rule (vertical first for equal ratios) | The intermediate is rounded, so the order changes output bits |
@@ -43,12 +43,16 @@ are a video transcoder and its independent verification gate (planned crates `vi
 | 3840x2160 | 1920x1080 | 10-bit HLG phone video |
 | 1080x1920 | 720x1280 | portrait |
 | odd, for example 1281x721 | 1280x720 | an odd short side is scaled by one pixel |
-| any | the same size | allowed; returns the input exactly |
+| any | the same size | allowed; returns the input exactly when the siting is unchanged |
+| any, siting 1, 3, 4 or 5 | the same size, siting 0 | luma copied exactly, chroma resampled (section 4) |
 
 - A one-pixel scale (721 to 720) resamples every pixel; it is not a crop. Expect a very slight
   softening, as with zscale.
-- Callers that round a long side to an even number must round a tie down. `round(1281 * 720 / 720)`
-  is 1281; rounding it to 1282 asks for an upscale and fails.
+- Size rule: a caller that rounds a long side to an even number rounds a tie down. Golden vector:
+  a 1281x720 source with short side 720 gives 1280x720, not 1282x720 (`1281 * 720 / 720` is 1281;
+  rounding it up to 1282 asks for an upscale).
+- Invariant: the target width and height are each at most the source's. This crate enforces it
+  (`Error::Upscale`); the callers and their rate test tool assert it too.
 - The scaled frame feeds statistics computed later (for example an RPU rewriter that recomputes
   per-frame min, average and max). Being bit-exact with zscale lets those be checked against
   zscale-scaled frames too.
@@ -61,10 +65,12 @@ In:
 - Sample types: `u8` (depth 8), `u16` (depth 8 or 10). Input and output have the same type and depth.
   `u16` at depth 8 is there because AV1 encoder images hold `u16` at every depth.
 - Target `1 <= dst_w <= src_w`, `1 <= dst_h <= src_h`. One dimension may be equal while the other
-  shrinks. Both equal: the planes are copied byte for byte.
+  shrinks. Both equal with the siting unchanged: the planes are copied byte for byte. Both equal
+  with a siting change: luma is copied byte for byte and chroma is resampled.
 - `u16` samples above `2^depth - 1` are not rejected (that would cost a pass). At depth 8 they are
   loaded as `min(v, 255)`; at depth 10 they go in as they are. Every resized plane is clamped to the
-  code range. An identity copy returns the input byte for byte, out-of-range values included.
+  code range. An identity copy (same size, same siting) returns the input byte for byte,
+  out-of-range values included.
 
 Out (each is an error or simply not offered):
 
@@ -75,7 +81,6 @@ Out (each is an error or simply not offered):
 | 12-bit and 16-bit | not offered; the kernel has room for 12 if needed later |
 | Range change, matrix or transfer conversion, tone mapping | not offered |
 | Interlaced and field siting | not offered; frames are progressive |
-| Output siting different from input siting | not offered (zimg's formula allows it; one more enum if ever needed) |
 | Other filters, Lanczos with other tap counts | not offered |
 
 ## 3. Filters
@@ -110,12 +115,27 @@ needs), not the platform's, so the taps do not depend on the libm or on FMA cont
 | `BottomLeft` | 4 | - | `bottomleft` | left | bottom |
 | `Bottom` | 5 | - | `bottom` | center | bottom |
 
-- Unknown siting (H.264/H.265 with no chroma location info, AV1 position 0): pass `Left`. H.264 and
-  H.265 infer type 0 when it is absent, and zscale treats unspecified as left too.
+- Unknown siting (H.264/H.265 with no chroma location info, AV1 position 0): pass `Left` in and
+  out, so the samples are kept with no shift. H.264 and H.265 infer type 0 when it is absent, and
+  zscale treats unspecified as left too.
 - `ChromaLoc::from_h273(u8) -> Option<ChromaLoc>` maps the code. ffmpeg's `AVChromaLocation` is the
   H.273 code plus 1.
-- AV1 can signal only `Left` and `TopLeft`. A caller that writes another siting into AV1 has to write
-  0 (unknown); that is the caller's choice, not this crate's.
+- AV1 can signal only `Left` and `TopLeft`. The users' rule for an AV1 copy:
+
+| Source siting (H.273) | Siting in | Siting out | AV1 copy signals |
+|---|---|---|---|
+| 0 (left) | `Left` | `Left` | 1 (vertical) |
+| 2 (top-left) | `TopLeft` | `TopLeft` | 2 (colocated) |
+| 1, 3, 4, 5 | that siting | `Left`, resampled in the same pass, also at the same size | 1 (vertical) |
+| unspecified | `Left` | `Left` (samples kept) | 0 (unknown) |
+
+- A known siting is never written as unknown: players then assume left and shift chroma by half a
+  sample.
+- The verification gate checks the signalled siting against this rule and uses the same target
+  siting in its own reference scale. HEVC copies will keep the source siting in the VUI; for this
+  crate that is siting in = siting out.
+- The rule lives in the callers, documented here; the crate has no helper for it. A shared helper
+  would put a rule bug in both the copy and its reference, where the gate could not see it.
 
 ### Positions (what zimg's `graphbuilder.cpp` and `filter.cpp` do)
 
@@ -126,8 +146,8 @@ Per plane and axis, all in f64, in this order:
   721-pixel luma side).
 - `o_s`, `o_d`: the active origin. Luma 0. Chroma: `+0.25` for left (horizontal) or top
   (vertical) siting, `-0.25` for bottom, 0 for center. (zimg: offset `-0.5 + 0.5 * 0.5` for left
-  and top, `0.5 - 0.5 * 0.5` for bottom, subtracted from the origin.) Source and target use the same
-  siting.
+  and top, `0.5 - 0.5 * 0.5` for bottom, subtracted from the origin.) `o_s` comes from the source
+  siting and `o_d` from the target siting, which may differ.
 - `r = a_d / a_s`; `shift = o_s - o_d / r`; `width = a_s * (n_d / a_d)`.
 - `scale = n_d / width`; `step = min(scale, 1)`; `support = 3 / step`;
   `taps = max(2 * ceil(support), 1)`.
@@ -139,10 +159,14 @@ Per plane and axis, all in f64, in this order:
   `[0, next_below(n_s)]`; `k = floor(x)`; `w[k] += f((x - pos) * step) / total`, in `j` order.
 
 So the edges are half-sample symmetric (sample -1 reads sample 0), as in zimg. With even sizes,
-luma has `shift = 0` and left-sited chroma has `shift = 0.25 - 0.25 / r`.
+luma has `shift = 0` and left-sited chroma has `shift = 0.25 - 0.25 / r`. Center to left at the
+same size has `shift = -0.25` horizontally and 0 vertically.
 
-An axis is skipped (copied) when `n_s == n_d` and `a_s == a_d`. zimg skips such an axis too
-(no size change, shift 0), so identity is exact on both sides.
+An axis is skipped (copied) when `n_s == n_d`, `a_s == a_d` and `shift == 0`. zimg's `resize.cpp`
+skips such an axis too (no size change, shift 0), so identity with an unchanged siting is exact on
+both sides. With a siting change at the same size, luma has shift 0 on both axes and is copied (no
+luma pass); each chroma axis whose offset changes is resampled. zscale does not pass such a frame
+through: ffmpeg compares the chroma location along with the sizes.
 
 ## 5. Arithmetic
 
@@ -201,7 +225,8 @@ positions; `round_halfup`; one mirror then clamp at edges; normalisation before 
 taps with error diffusion and the residual on the first tap with the largest `|c|`; the `i32` biased
 sum with `+8192 >> 14`; the intermediate rounded and clamped to the working depth; the per-plane pass
 order; skipping an unchanged axis; 8-bit through 16 bits with round-half-even narrowing; 10-bit at
-depth 10; chroma offsets for all six sitings; full-range 8-bit (when input and output are both full
+depth 10; chroma offsets for all six sitings, in and out, including a change of siting (one
+shift formula with per-side offsets); full-range 8-bit (when input and output are both full
 range at the same depth, zimg reinterprets them as limited, so it takes the same integer path).
 
 The residual tap: zimg 3.0.5 compares `abs(c)` with the signed running value, master compares
@@ -214,7 +239,7 @@ which it always is for these two filters; a tap test checks it (section 11).
 | Odd 4:2:0 sizes: zimg refuses them ("not divisible"); it refuses odd sizes only for subsampled planes | sources can be odd | odd luma is checked by zscale on a 4:4:4 frame (luma geometry does not depend on chroma). Odd chroma (active extent `w / 2` over `ceil(w / 2)` samples) is the one geometry with no outside oracle: only the f64 model checks it |
 | ffmpeg's slice threads give each slice fractional source positions | ours are per whole frame | none: the oracle runs with `-filter_threads 1` |
 | zimg built for aarch64 may contract FMAs in its tap maths | ours never does | none: the oracle runs on x86_64 |
-| Field parity offsets, other filters, f32/f16 paths, siting conversion | out of scope | none for the cases we serve |
+| Field parity offsets, other filters, f32/f16 paths | out of scope | none for the cases we serve |
 
 Verified by reading 3.0.5: `get_scale_offset` gives scale `1/256`, offset 0 for limited 16-bit to
 8-bit, luma and chroma. zimg's x86 integer kernels (AVX2 `vpmaddwd`, `i32` sums, `+8192 >> 14`,
@@ -233,7 +258,9 @@ pub enum ChromaLoc { Left, Center, TopLeft, Top, BottomLeft, Bottom }
 pub struct Frame420<'a, S: Sample> { pub planes: [&'a [S]; 3], pub strides: [usize; 3], pub w: usize, pub h: usize }
 pub struct Frame420Mut<'a, S: Sample> { pub planes: [&'a mut [S]; 3], pub strides: [usize; 3], pub w: usize, pub h: usize }
 
-pub struct Spec { pub src: (usize, usize), pub dst: (usize, usize), pub depth: u32, pub filter: Filter, pub chroma: ChromaLoc }
+/// `chroma`: the source siting. `dst_chroma`: the target siting (equal to `chroma` to keep it).
+pub struct Spec { pub src: (usize, usize), pub dst: (usize, usize), pub depth: u32, pub filter: Filter,
+                  pub chroma: ChromaLoc, pub dst_chroma: ChromaLoc }
 
 pub struct Scaler { /* taps per plane and axis, pass order, kept buffers */ }
 impl Scaler {
@@ -242,7 +269,7 @@ impl Scaler {
                             limits: &Limits, cancel: &AtomicBool) -> Result<(), Error>;
 }
 
-/// One call: `Scaler::new` then `scale`.
+/// One call: `Scaler::new` then `scale`, keeping the siting (`dst_chroma = chroma`).
 pub fn scale<S: Sample>(dst: &mut Frame420Mut<'_, S>, src: &Frame420<'_, S>, depth: u32,
                         filter: Filter, chroma: ChromaLoc, limits: &Limits, cancel: &AtomicBool)
                         -> Result<(), Error>;
@@ -252,6 +279,8 @@ pub fn tier() -> &'static str; // "avx512", "avx2", "neon", "generic"
 
 - Input is borrowed; output is the caller's buffer (as in raster-rs). Nothing is returned but the
   result.
+- A siting change is asked for through `Spec::dst_chroma` and a `Scaler`; the one-call `scale` keeps
+  the siting.
 - `scale` checks the frames against the `Spec` (sizes, depth for the sample type: `u8` needs 8),
   every stride (`>= ` plane width) and every buffer length (`stride * (rows - 1) + width`, checked
   arithmetic), before it writes anything.
@@ -332,8 +361,8 @@ pub enum Error {
 
 ## 10. Scaler gate (CI)
 
-Per frame, yuvscale's output against zscale with the same filter and siting. GitHub-hosted runners
-only (`ubuntu-24.04`, x86_64).
+Per frame, yuvscale's output against zscale with the same filter and the same source and target
+sitings. GitHub-hosted runners only (`ubuntu-24.04`, x86_64).
 
 ### Pass rule
 
@@ -415,12 +444,16 @@ ffmpeg -nostdin -v error -f lavfi -i "zoneplate=s=1920x1080" -frames:v 8 \
 | 1080x1920 | 720x1280 | zscale |
 | 1922x1082 | 1920x1080 | zscale (ratio near 1) |
 | 1280x720 | 1280x360 | zscale (one axis equal) |
-| 1280x720 | 1280x720 | zscale (identity: must be byte-equal) |
+| 1280x720 | 1280x720 | zscale (identity, same siting: must be byte-equal) |
+| 1920x1080, siting 1, 3, 4, 5 | 1280x720, siting 0 | zscale (siting conversion) |
+| 1280x720, siting 1, 3, 4, 5 | 1280x720, siting 0 | zscale (siting conversion at identity: luma must be byte-equal, chroma held to the floors) |
 | 1281x721, 1919x1079, 721x1281 | 1280x720, 1918x1078, 720x1280 | zscale on the Y plane in a 4:4:4 frame; f64 model for chroma (zimg refuses odd 4:2:0) |
 
-Each size runs 8-bit SDR, 10-bit SDR and 10-bit HLG, with both filters, `Left` siting. The five
-other sitings run on 1920x1080 to 1280x720 10-bit, both filters. One 8-bit full-range case runs
-with `rangein=full:range=full`; it must be byte-identical too (section 6).
+Each row with no siting in its Source column runs 8-bit SDR, 10-bit SDR and 10-bit HLG, with both
+filters, `Left` siting in and out. The five other sitings, kept unchanged, run on 1920x1080 to
+1280x720 10-bit, both filters. The siting-conversion rows (1, 3, 4 and 5 to 0) run 10-bit SDR
+and 10-bit HLG, both filters. One 8-bit full-range case runs with `rangein=full:range=full`; it
+must be byte-identical too (section 6).
 
 ### Oracle commands
 
@@ -434,8 +467,9 @@ ffmpeg -nostdin -v error -filter_threads 1 \
 ```
 
 `filter=spline36` (no `param_a`) for spline36. `chromalin`/`chromal` take `left`, `center`,
-`topleft`, `top`, `bottomleft`, `bottom`. Input and output formats are equal, so ffmpeg inserts no
-other conversion.
+`topleft`, `top`, `bottomleft`, `bottom`. `chromalin` is the source siting and `chromal` the
+target: a conversion from top is `chromalin=top:chromal=left`. Input and output pixel formats are
+equal, so ffmpeg inserts no other conversion.
 
 Odd sizes, luma: `examples/gate --y444` puts the Y plane in a 4:4:4 frame (zimg checks divisibility
 only for subsampled planes), and the gate keeps the Y plane of the result:
@@ -494,9 +528,10 @@ can switch the default with one line if it finds spline36 better.
 | Test | What |
 |---|---|
 | Taps | every row sums to `2^14`; indices in range; the overflow bound; the largest-`abs(c)` tap of every row is positive; golden hash of tap tables (x86_64 and aarch64) |
-| Constant planes (DC) | any constant stays exactly constant (taps sum to `2^14`), every size, depth, filter, siting |
-| Identity | target = source gives the input byte for byte (8 and 10 bit, odd and even, out-of-range `u16` included) |
-| One axis equal | that axis is untouched: equals a one-pass reference |
+| Constant planes (DC) | any constant stays exactly constant (taps sum to `2^14`), every size, depth, filter, and every source and target siting pair |
+| Identity | target = source with the siting unchanged gives the input byte for byte (8 and 10 bit, odd and even, out-of-range `u16` included) |
+| Siting change at identity | same size, sitings 1, 3, 4, 5 to 0: luma byte for byte, chroma within the f64 model's bound (zscale checks it in the gate, section 10) |
+| One axis equal | that axis is untouched when its chroma offset is unchanged (always for luma): equals a one-pass reference |
 | f64 model | every output within a bound computed from the actual taps (each pass rounding, carried through the next pass sum of `abs(c)`, plus the tap quantisation error), not a fixed number |
 | Tiers | each kernel of each tier the host has equals scalar: random, all-0 and all-max data, `u16` above 255 at depth 8, widths 1 to 70, unaligned starts, both loaders and storers |
 | Golden | SHA-256 of outputs on fixed synthetic frames, same on every tier and target |
@@ -512,10 +547,10 @@ CI runs the tests on the detected tier, with `YUVSCALE_SIMD=avx2` and with `YUVS
 ### Fuzzing (raster-rs `tests/fuzz`, `fuzz.yml`)
 
 - `scale`: hostile sizes (1 to 130), target sizes up to and over the source, strides with padding,
-  depth, sample type, filter, siting, limits. It requires `Ok` or the expected error, row padding
-  untouched, and the same bytes at 1 and 4 threads and with `yuvscale::force_scalar(true)`
-  (`cfg(fuzzing)` only).
-- `taps`: random size pairs up to 65536 and sitings; every row sums to `2^14`, indices in range,
+  depth, sample type, filter, source and target siting, limits. It requires `Ok` or the expected
+  error, row padding untouched, and the same bytes at 1 and 4 threads and with
+  `yuvscale::force_scalar(true)` (`cfg(fuzzing)` only).
+- `taps`: random size pairs up to 65536 and siting pairs; every row sums to `2^14`, indices in range,
   the overflow bound holds.
 - Weekly, 10 minutes per target, best tier; plus an arm64 leg for `scale`.
 
@@ -555,24 +590,25 @@ the fastest of 5 interleaved rounds. The table goes to the job summary.
 
 | PR | Content | Size |
 |---|---|---|
-| 1 | Crate skeleton, `Limits`, `Error`, cancel, frame types, `Spec`, `Scaler`; tap builder (both filters, own `sin`, `Left` siting); `NOTICE`; scalar two-pass kernel for depth 8 (`u8`, `u16`) and depth 10; f64 model; unit and property tests; `ci.yml` `test`; Dockerfile `oracle` and `gate` stages; synthetic gate on the even sizes; at most one day on explaining differences | 5 days |
-| 2 | The other five sitings and `from_h273`; odd sizes with the 4:4:4 luma leg and the f64-model chroma leg; full-range case (byte-identical); `gate-clips` with `clips.toml`; worst-5 crops; `docs/gate.md` | 2-3 days |
+| 1 | Crate skeleton, `Limits`, `Error`, cancel, frame types, `Spec` (with `chroma` and `dst_chroma`, both `Left` only; any other value is `Error::Invalid` until PR 2), `Scaler`; tap builder (both filters, own `sin`, `Left` siting); `NOTICE`; scalar two-pass kernel for depth 8 (`u8`, `u16`) and depth 10; f64 model; unit and property tests; `ci.yml` `test`; Dockerfile `oracle` and `gate` stages; synthetic gate on the even sizes; at most one day on explaining differences | 5 days |
+| 2 | The other five sitings and `from_h273`; siting conversion (`Spec::dst_chroma`, the shift-0 skip rule, the identity-size conversion test, the conversion gate rows); odd sizes with the 4:4:4 luma leg and the f64-model chroma leg; full-range case (byte-identical); `gate-clips` with `clips.toml`, and the Netflix licence check (section 15); worst-5 crops; `docs/gate.md` | 3 days |
 | 3 | SIMD: AVX2 and NEON vertical and horizontal kernels, dispatch, `YUVSCALE_SIMD`, `tier()`; tier tests; `arm64` job; fuzz targets and `fuzz.yml`; `docs/safety.md`, `docs/fuzzing.md` | 4-5 days |
 | 4 | Threading (pool, bands), alloc and shared-pool tests, `bench.yml` with zscale timing, the default filter set from the gate, remaining docs | 3 days |
 | 5 (only if the bench says) | AVX-512 kernels and the `avx512-sde` job | 2 days |
 
-Total 14 to 16 working days without PR 5, about 3 weeks: the top of M, with little slack. If it runs
+Total 15 to 16 working days without PR 5, about 3 weeks: the top of M, with little slack. If it runs
 late, fuzzing (targets, `fuzz.yml`, `docs/fuzzing.md`) moves from PR 3 to after PR 4. The first
 end-to-end input (8-bit 1280x720 to 640x360) works after PR 1; 10-bit HLG after PR 1 as well, with
-all sitings after PR 2.
+all sitings and the siting conversion after PR 2.
 
 ## 15. Open questions
 
 None block PR 1.
 
 1. Netflix Open Content licence: reported as CC BY 4.0, not yet read in the files themselves. PR 2
-   checks it; if it does not hold, the real-clip leg keeps only the Blender clips and the HLG cases
-   stay synthetic.
+   reads the licence from the files. If it is CC BY 4.0, the clip is used with attribution in a
+   fixtures README. If not, the real-clip leg keeps only the Blender clips and the HLG cases stay
+   synthetic.
 2. Any 8-bit or 10-bit even-size difference against zscale that PR 1's one-day hunt does not
    explain is listed here.
 
