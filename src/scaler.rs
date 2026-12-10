@@ -18,19 +18,21 @@ fn h_first(xs: f64, ys: f64) -> bool {
 fn geoms(spec: &Spec, chroma: bool) -> [Geom; 2] {
     let ((sw, sh), (dw, dh)) = (spec.src, spec.dst);
     if chroma {
-        let (ox, oy) = spec.chroma.origin();
-        let axis = |s: usize, d: usize, o: f64| {
+        let (sx, sy) = spec.chroma.origin();
+        let (dx, dy) = spec.dst_chroma.origin();
+        let axis = |s: usize, d: usize, o_s: f64, o_d: f64| {
             Geom::new(
                 s.div_ceil(2),
                 d.div_ceil(2),
                 s as f64 * 0.5,
                 d as f64 * 0.5,
-                o,
+                o_s,
+                o_d,
             )
         };
-        [axis(sw, dw, ox), axis(sh, dh, oy)]
+        [axis(sw, dw, sx, dx), axis(sh, dh, sy, dy)]
     } else {
-        let axis = |s: usize, d: usize| Geom::new(s, d, s as f64, d as f64, 0.0);
+        let axis = |s: usize, d: usize| Geom::new(s, d, s as f64, d as f64, 0.0, 0.0);
         [axis(sw, dw), axis(sh, dh)]
     }
 }
@@ -381,6 +383,58 @@ pub fn scale<S: Sample>(
     Scaler::new(&spec, limits, cancel)?.scale(dst, src, limits, cancel)
 }
 
+/// The f64 model of `spec` (feature `reference`; for the gate's odd-size chroma leg, not a
+/// stable API): the geometry and pass order of [`Scaler`], f64 weights, no rounding between
+/// passes, each output rounded once (half to even) at the working depth and stored as a sample.
+/// Checks the spec and the frames as [`Scaler::new`] and [`Scaler::scale`] do, with the default
+/// [`Limits`], and allocates freely.
+///
+/// # Errors
+///
+/// As [`Scaler::new`] and [`Scaler::scale`], without `Cancelled`.
+#[cfg(feature = "reference")]
+#[doc(hidden)]
+pub fn reference<S: Sample>(
+    spec: &Spec,
+    dst: &mut Frame420Mut<'_, S>,
+    src: &Frame420<'_, S>,
+) -> Result<(), Error> {
+    if spec.depth > S::MAX_DEPTH {
+        return Err(Error::Invalid("u8 samples need depth 8"));
+    }
+    check(spec, &Limits::default())?;
+    if (src.w, src.h) != spec.src || (dst.w, dst.h) != spec.dst {
+        return Err(Error::Invalid("frame size does not match the spec"));
+    }
+    check_planes(src.strides, src.planes.map(<[S]>::len), src.w, src.h)?;
+    check_planes(
+        dst.strides,
+        dst.planes.each_ref().map(|p| p.len()),
+        dst.w,
+        dst.h,
+    )?;
+    let max = if spec.depth == 8 { 65535.0 } else { 1023.0 };
+    let planes = src.planes.iter().zip(src.strides);
+    let targets = dst.planes.iter_mut().zip(dst.strides);
+    for (i, ((s, ss), (d, ds))) in planes.zip(targets).enumerate() {
+        let [gx, gy] = geoms(spec, i > 0);
+        let x: Vec<f64> = s
+            .chunks(ss)
+            .take(gy.n_s)
+            .flat_map(|r| r.iter().take(gx.n_s))
+            .map(|&v| f64::from(v.load(spec.depth)))
+            .collect();
+        let order = h_first(gx.scale(), gy.scale());
+        let (m, _) = crate::model::plane(spec.filter, [&gx, &gy], order, &x, max)?;
+        for (row, m) in d.chunks_mut(ds).zip(m.chunks(gx.n_d)) {
+            for (o, &v) in row.iter_mut().zip(m) {
+                *o = S::store(v.round_ties_even().clamp(0.0, max) as u16, spec.depth);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,6 +685,69 @@ mod tests {
         one_axis_equal(10, || (r.step() % 1024) as u16);
     }
 
+    const SITINGS: [ChromaLoc; 6] = [
+        ChromaLoc::Left,
+        ChromaLoc::Center,
+        ChromaLoc::TopLeft,
+        ChromaLoc::Top,
+        ChromaLoc::BottomLeft,
+        ChromaLoc::Bottom,
+    ];
+
+    /// Scales random `u16` samples (the extremes mixed in) from `s` to `d` with the sitings
+    /// `cin` to `cout`, checks every output against the f64 model's bound and returns the
+    /// scaler, the source and the target.
+    fn check_model(
+        r: &mut Rng,
+        (s, d): ((usize, usize), (usize, usize)),
+        f: Filter,
+        depth: u32,
+        (cin, cout): (ChromaLoc, ChromaLoc),
+    ) -> (Scaler, Img<u16>, Img<u16>) {
+        let top = if depth == 8 { 255 } else { 1023 };
+        let src = Img::new(s.0, s.1, 1, |_, _, _| match r.step() % 8 {
+            0 => 0u16,
+            1 => top,
+            _ => (r.step() % (top as u32 + 1)) as u16,
+        });
+        let mut dst = Img::new(d.0, d.1, 0, |_, _, _| 0u16);
+        let sp = Spec {
+            chroma: cin,
+            dst_chroma: cout,
+            ..spec(s, d, depth, f)
+        };
+        let off = AtomicBool::new(false);
+        let mut sc = Scaler::new(&sp, &Limits::default(), &off).unwrap();
+        sc.scale(&mut dst.frame_mut(), &src.frame(), &Limits::default(), &off)
+            .unwrap();
+        let max = if depth == 8 { 65535.0 } else { 1023.0 };
+        for p in 0..3 {
+            let pl = if p == 0 { &sc.luma } else { &sc.chroma };
+            let x: Vec<f64> = src
+                .samples(p)
+                .iter()
+                .map(|&v| f64::from(v.load(depth)))
+                .collect();
+            let (m, e) = crate::model::plane(f, [&pl.gx, &pl.gy], pl.h_first, &x, max).unwrap();
+            let (div, e) = if depth == 8 {
+                (256.0, e / 256.0 + 0.5)
+            } else {
+                (1.0, e)
+            };
+            let out = dst.samples(p);
+            assert_eq!(out.len(), m.len());
+            let mut worst = 0.0f64;
+            for (&o, &m) in out.iter().zip(&m) {
+                let m = (m / div).clamp(0.0, top.into());
+                worst = worst.max((f64::from(o) - m).abs());
+            }
+            let case = format!("{s:?}->{d:?} {f:?} depth {depth} {cin:?}->{cout:?} plane {p}");
+            assert!(worst <= e + 1e-9, "{case}: {worst} > {e}");
+            println!("{case}: {worst:.3} <= {e:.3}");
+        }
+        (sc, src, dst)
+    }
+
     /// Every output is within the bound of the f64 model (`model.rs`), for both filters, both
     /// depths, two-pass, one-pass and odd sizes, on random samples with the extremes mixed in.
     #[test]
@@ -645,49 +762,104 @@ mod tests {
             ((37, 21), (20, 21)),
         ];
         let mut r = Rng(99);
-        for (s, d) in cases {
+        for c in cases {
             for f in FILTERS {
                 for depth in [8u32, 10] {
-                    let top = if depth == 8 { 255 } else { 1023 };
-                    let src = Img::new(s.0, s.1, 1, |_, _, _| match r.step() % 8 {
-                        0 => 0u16,
-                        1 => top,
-                        _ => (r.step() % (top as u32 + 1)) as u16,
-                    });
-                    let mut dst = Img::new(d.0, d.1, 0, |_, _, _| 0u16);
-                    let sp = spec(s, d, depth, f);
-                    let off = AtomicBool::new(false);
-                    let mut sc = Scaler::new(&sp, &Limits::default(), &off).unwrap();
-                    sc.scale(&mut dst.frame_mut(), &src.frame(), &Limits::default(), &off)
-                        .unwrap();
-                    let max = if depth == 8 { 65535.0 } else { 1023.0 };
-                    for p in 0..3 {
-                        let pl = if p == 0 { &sc.luma } else { &sc.chroma };
-                        let x: Vec<f64> = src
-                            .samples(p)
-                            .iter()
-                            .map(|&v| f64::from(v.load(depth)))
-                            .collect();
-                        let (m, e) = crate::model::plane(f, [&pl.gx, &pl.gy], pl.h_first, &x, max);
-                        let (div, e) = if depth == 8 {
-                            (256.0, e / 256.0 + 0.5)
-                        } else {
-                            (1.0, e)
-                        };
-                        let out = dst.samples(p);
-                        assert_eq!(out.len(), m.len());
-                        let mut worst = 0.0f64;
-                        for (&o, &m) in out.iter().zip(&m) {
-                            let m = (m / div).clamp(0.0, top.into());
-                            worst = worst.max((f64::from(o) - m).abs());
+                    check_model(&mut r, c, f, depth, (ChromaLoc::Left, ChromaLoc::Left));
+                }
+            }
+        }
+    }
+
+    /// Every source and target siting pair, kept or converted, on even, odd and one-axis-equal
+    /// sizes, is within the f64 model's bound.
+    #[test]
+    fn every_siting_pair_within_f64_model_bound() {
+        let cases = [
+            ((64, 48), (40, 30)),
+            ((33, 17), (32, 16)),
+            ((40, 30), (40, 12)),
+        ];
+        let mut r = Rng(4242);
+        for c in cases {
+            for f in FILTERS {
+                for depth in [8u32, 10] {
+                    for cin in SITINGS {
+                        for cout in SITINGS {
+                            check_model(&mut r, c, f, depth, (cin, cout));
                         }
-                        assert!(
-                            worst <= e + 1e-9,
-                            "{s:?}->{d:?} {f:?} depth {depth} plane {p}: {worst} > {e}"
-                        );
-                        println!(
-                            "{s:?}->{d:?} {f:?} depth {depth} plane {p}: {worst:.3} <= {e:.3}"
-                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// At the same size, a kept siting copies every plane byte for byte. A changed siting copies
+    /// luma byte for byte and resamples each chroma axis whose origin changes (`shift != 0`); an
+    /// axis whose origin is unchanged is skipped. Chroma stays within the f64 model's bound.
+    #[test]
+    fn siting_change_at_identity() {
+        let mut r = Rng(31337);
+        for size in [(64, 36), (33, 17)] {
+            for f in FILTERS {
+                for depth in [8u32, 10] {
+                    for cin in SITINGS {
+                        for cout in SITINGS {
+                            let (sc, src, dst) =
+                                check_model(&mut r, (size, size), f, depth, (cin, cout));
+                            assert!(sc.luma.h.is_none() && sc.luma.v.is_none());
+                            assert_eq!(dst.samples(0), src.samples(0));
+                            let ((ix, iy), (ox, oy)) = (cin.origin(), cout.origin());
+                            assert_eq!(sc.chroma.h.is_none(), ix == ox, "{cin:?}->{cout:?}");
+                            assert_eq!(sc.chroma.v.is_none(), iy == oy, "{cin:?}->{cout:?}");
+                            if cin == cout {
+                                for p in 1..3 {
+                                    assert_eq!(dst.samples(p), src.samples(p));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Centre to left at the same size: shift -0.25 horizontally, none vertically.
+        let sp = Spec {
+            chroma: ChromaLoc::Center,
+            ..spec((64, 36), (64, 36), 10, Filter::Lanczos3)
+        };
+        let sc = Scaler::new(&sp, &Limits::default(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(sc.chroma.gx.shift, -0.25);
+        assert!(sc.chroma.gy.skip);
+    }
+
+    /// A constant plane stays exactly constant for every source and target siting pair.
+    #[test]
+    fn constant_planes_every_siting_pair() {
+        for (s, d) in [
+            ((64, 36), (40, 24)),
+            ((33, 17), (33, 17)),
+            ((9, 31), (1, 1)),
+        ] {
+            for f in FILTERS {
+                for cin in SITINGS {
+                    for cout in SITINGS {
+                        let src = Img::new(s.0, s.1, 0, |p, _, _| [700u16, 3, 1023][p]);
+                        let mut dst = Img::new(d.0, d.1, 0, |_, _, _| 7u16);
+                        let sp = Spec {
+                            chroma: cin,
+                            dst_chroma: cout,
+                            ..spec(s, d, 10, f)
+                        };
+                        let (l, off) = (Limits::default(), AtomicBool::new(false));
+                        let mut sc = Scaler::new(&sp, &l, &off).unwrap();
+                        sc.scale(&mut dst.frame_mut(), &src.frame(), &l, &off)
+                            .unwrap();
+                        for (p, v) in [700u16, 3, 1023].into_iter().enumerate() {
+                            assert!(
+                                dst.samples(p).iter().all(|&o| o == v),
+                                "{s:?}->{d:?} {f:?} {cin:?}->{cout:?} plane {p}"
+                            );
+                        }
                     }
                 }
             }

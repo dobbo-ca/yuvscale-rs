@@ -11,3 +11,11 @@ publish = false
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[features]
+# `yuvscale::reference`, the f64 model, for the gate's odd-size chroma leg. Not a stable API.
+reference = []
+
+[[example]]
+name = "gate"
+required-features = ["reference"]

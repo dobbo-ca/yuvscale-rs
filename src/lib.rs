@@ -46,7 +46,7 @@
 
 mod error;
 mod limits;
-#[cfg(test)]
+#[cfg(any(test, feature = "reference"))]
 mod model;
 mod scaler;
 mod sin;
@@ -54,6 +54,8 @@ mod taps;
 
 pub use error::Error;
 pub use limits::Limits;
+#[cfg(feature = "reference")]
+pub use scaler::reference;
 pub use scaler::{Scaler, scale};
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,14 +130,53 @@ pub enum ChromaLoc {
     /// right choice when the siting is unknown.
     #[default]
     Left,
+    /// Type 1: centred both ways.
+    Center,
+    /// Type 2: co-sited with the top-left luma sample.
+    TopLeft,
+    /// Type 3: horizontally centred, vertically co-sited with the top luma row.
+    Top,
+    /// Type 4: horizontally co-sited with the left luma sample, vertically with the bottom row.
+    BottomLeft,
+    /// Type 5: horizontally centred, vertically co-sited with the bottom luma row.
+    Bottom,
 }
 
 impl ChromaLoc {
-    /// The active origin of a chroma plane, horizontal and vertical, in chroma samples.
-    fn origin(self) -> (f64, f64) {
-        match self {
-            ChromaLoc::Left => (0.25, 0.0),
+    /// The siting of H.273 `chroma_sample_loc_type` `code` (0 to 5); `None` for any other
+    /// code. ffmpeg's `AVChromaLocation` is this code plus 1.
+    ///
+    /// ```
+    /// use yuvscale::ChromaLoc;
+    /// assert_eq!(ChromaLoc::from_h273(3), Some(ChromaLoc::Top));
+    /// assert_eq!(ChromaLoc::from_h273(6), None);
+    /// ```
+    pub fn from_h273(code: u8) -> Option<ChromaLoc> {
+        match code {
+            0 => Some(ChromaLoc::Left),
+            1 => Some(ChromaLoc::Center),
+            2 => Some(ChromaLoc::TopLeft),
+            3 => Some(ChromaLoc::Top),
+            4 => Some(ChromaLoc::BottomLeft),
+            5 => Some(ChromaLoc::Bottom),
+            _ => None,
         }
+    }
+
+    /// The active origin of a chroma plane, horizontal and vertical, in chroma samples: zimg's
+    /// offset (`-0.5 + 0.5 * 0.5` for left and top, `0.5 - 0.5 * 0.5` for bottom, 0 for
+    /// centre) subtracted from 0.
+    fn origin(self) -> (f64, f64) {
+        let h = match self {
+            ChromaLoc::Left | ChromaLoc::TopLeft | ChromaLoc::BottomLeft => 0.25,
+            ChromaLoc::Center | ChromaLoc::Top | ChromaLoc::Bottom => 0.0,
+        };
+        let v = match self {
+            ChromaLoc::TopLeft | ChromaLoc::Top => 0.25,
+            ChromaLoc::BottomLeft | ChromaLoc::Bottom => -0.25,
+            ChromaLoc::Left | ChromaLoc::Center => 0.0,
+        };
+        (h, v)
     }
 }
 
@@ -204,7 +245,29 @@ fn try_vec<T: Clone>(n: usize, v: T) -> Result<Vec<T>, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::narrow;
+    use super::{ChromaLoc, narrow};
+
+    #[test]
+    fn from_h273_maps_every_code() {
+        let all = [
+            ChromaLoc::Left,
+            ChromaLoc::Center,
+            ChromaLoc::TopLeft,
+            ChromaLoc::Top,
+            ChromaLoc::BottomLeft,
+            ChromaLoc::Bottom,
+        ];
+        for (code, loc) in (0u8..).zip(all) {
+            assert_eq!(ChromaLoc::from_h273(code), Some(loc));
+        }
+        assert!((6..=u8::MAX).all(|c| ChromaLoc::from_h273(c).is_none()));
+        assert_eq!(ChromaLoc::Left.origin(), (0.25, 0.0));
+        assert_eq!(ChromaLoc::Center.origin(), (0.0, 0.0));
+        assert_eq!(ChromaLoc::TopLeft.origin(), (0.25, 0.25));
+        assert_eq!(ChromaLoc::Top.origin(), (0.0, 0.25));
+        assert_eq!(ChromaLoc::BottomLeft.origin(), (0.25, -0.25));
+        assert_eq!(ChromaLoc::Bottom.origin(), (0.0, -0.25));
+    }
 
     #[test]
     fn narrow_rounds_half_to_even() {

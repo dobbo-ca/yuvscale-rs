@@ -391,9 +391,9 @@ the floors pass.
 - `ssimulacra2` reads 16-bit PPM with no image library (PNG would need libpng at libjxl's configure
   time). The gate first scores one frame against itself and requires 100.
 - `examples/gate.rs`: reads raw frames, runs yuvscale, writes raw frames. With `--reference` it runs
-  the f64 model instead (odd-size chroma). With `--y444` it writes the luma plane into a 4:4:4 frame
-  with neutral chroma (128 or 512) and reads the Y plane back, for the odd-size zscale leg. With an
-  upscale size it must fail.
+  the f64 model instead (odd-size chroma). `gate y444` writes the luma plane into a 4:4:4 frame
+  with neutral chroma (128 or 512), for the odd-size zscale leg, whose result is compared on the
+  Y plane. With an upscale size it must fail. Details in `docs/gate.md`.
 - `tests/gate/gate.sh`: makes fixtures, runs both sides, collects the numbers, writes the job
   summary and the crops. It runs inside the image with `docker run`, so the crops can be uploaded.
 
@@ -424,7 +424,8 @@ ffmpeg -nostdin -v error -f lavfi -i "zoneplate=s=1920x1080" -frames:v 8 \
   zimg also checks the target size against the subsampling, so this command fails for an odd size.
   An odd HLG (or SDR) source is made at the next even size and cropped to the odd size by a
   following `crop` filter (swscale and `crop` accept odd 4:2:0 sizes), for example
-  `...,format=yuv420p10le,crop=1281:721:0:0` on a 1282x722 source.
+  `...,format=yuv420p10le,crop=1281:721:0:0:exact=1` on a 1282x722 source (without `exact=1`,
+  `crop` rounds the size down to the subsampling).
   The default nominal peak is fine: the fixture only needs HLG-like statistics. The oracle never sees
   tags (it reads raw frames), so HLG differs only in its sample statistics, which is the point: the
   scaler must not care.
@@ -513,8 +514,8 @@ display. The conversion is done by the oracle tools, not by this crate.
 
 ### Worst frames
 
-The 5 frames with the lowest SSIMULACRA2 over the whole run (ties: lowest plane PSNR) are uploaded
-as the `gate-worst` artifact (14 days): for each, a 256x256 crop of ours, zscale's and the
+The 5 cases with a difference and the lowest SSIMULACRA2 (ties: lowest plane PSNR) are uploaded
+as the `gate-worst` artifact (14 days): for the worst frame of each, a 256x256 crop of ours, zscale's and the
 difference times 8, as PNGs. The crop is the window with the largest luma difference, found by
 `examples/gate.rs`; the PNGs are cut by ffmpeg.
 
@@ -608,10 +609,11 @@ all sitings and the siting conversion after PR 2.
 
 None block PR 1.
 
-1. Netflix Open Content licence: reported as CC BY 4.0, not yet read in the files themselves. PR 2
-   reads the licence from the files. If it is CC BY 4.0, the clip is used with attribution in a
-   fixtures README. If not, the real-clip leg keeps only the Blender clips and the HLG cases stay
-   synthetic.
+1. Netflix Open Content licence: answered in PR 2. The Sparks folder ships
+   `creative-commons-attribution-4-intl-public-license.txt`, which opens "Our open source content
+   is available under the Creative Commons Attribution 4.0 International Public License." and
+   holds the CC BY 4.0 legal code. `gate-clips` checks that text on every run and leaves the clip
+   out if it changes; attribution is in `tests/gate/README.md`.
 2. Any 8-bit or 10-bit even-size difference against zscale that PR 1's one-day hunt does not
    explain is listed here.
 

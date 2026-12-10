@@ -16,7 +16,7 @@ COPY . .
 FROM src AS ci
 RUN cargo fmt --check
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
-    find src examples tests -type f -exec touch {} + && cargo clippy --locked --all-targets -- -D warnings
+    find src examples tests -type f -exec touch {} + && cargo clippy --locked --all-targets --all-features -- -D warnings
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && cargo test --locked
 
@@ -24,7 +24,7 @@ RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
 # binary runs on trixie's newer glibc.
 FROM src AS gate-bin
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
-    find src examples tests -type f -exec touch {} + && cargo build --locked --release --example gate \
+    find src examples tests -type f -exec touch {} + && cargo build --locked --release --features reference --example gate \
     && mkdir -p /out && cp target/release/examples/gate /out/gate
 
 # The oracle: Debian trixie's ffmpeg 7.1 with zscale (zimg 3.0.5), not the toolchain base (bookworm
