@@ -2,7 +2,10 @@
 
 Downscaler for planar Y'CbCr 4:2:0 video frames, 8-bit and 10-bit, in pure Rust. MIT licensed.
 
-Status: design only, no code yet. The design is in [docs/design.md](docs/design.md).
+Status: first release in progress. This version has the scalar kernel for depth 8 (`u8` or `u16`
+samples) and depth 10 (`u16`), both filters and `Left` chroma siting, held to ffmpeg's `zscale`
+by the CI gate. The other sitings, the odd-size gate legs, SIMD and threads follow; the plan is in
+[docs/design.md](docs/design.md) (section 14).
 
 - Separable Lanczos-3 or spline36, the definitions of zimg (the library behind ffmpeg's `zscale`).
 - Chroma siting taken from the source (all six H.273 locations) and kept or resampled to another
@@ -11,8 +14,31 @@ Status: design only, no code yet. The design is in [docs/design.md](docs/design.
   is to the code range, so HLG and PQ overshoots survive.
 - Integer arithmetic that follows zimg's, aiming at bit-exact output against `zscale`. A CI gate
   holds every frame to PSNR >= 50 dB per plane and SSIMULACRA2 >= 90 against it.
-- Scalar, AVX2 and NEON, each bit-exact with the scalar code; rows split over a thread pool.
 - Every call takes resource limits and a cancel flag, as in
   [raster-rs](https://github.com/dobbo-ca/raster-rs).
 
 First users: a video transcoder and its independent verification gate (`vidcopy-rs`, `vidgate-rs`).
+
+## Use
+
+Build a `Scaler` once per size pair and call `scale` per frame (it allocates nothing per frame),
+or call `yuvscale::scale` once. The crate documentation has an example.
+
+| Type | What |
+|---|---|
+| `Frame420`, `Frame420Mut` | borrowed planes Y, Cb, Cr with strides in samples; chroma is `ceil(w / 2) x ceil(h / 2)` |
+| `Spec` | source and target luma sizes, depth (8 or 10), `Filter`, `ChromaLoc` |
+| `Scaler` | the taps and the intermediate plane of one `Spec` |
+| `Limits` | `max_pixels`, `max_alloc` ([docs/limits.md](docs/limits.md)) |
+| `Error` | `Invalid`, `Upscale`, `PixelLimit`, `AllocLimit`, `OutOfMemory`, `Cancelled` |
+
+A caller that rounds a long side to an even number must round a tie down: `1281x721` to
+`1280x720` is a downscale, to `1282x720` an upscale, which fails.
+
+## Docs
+
+- [docs/design.md](docs/design.md): decisions, geometry, arithmetic, the gate, the plan.
+- [docs/limits.md](docs/limits.md): resource limits, errors and cancellation.
+- [docs/testing.md](docs/testing.md): the unit tests and the CI gate.
+
+`NOTICE` holds the fdlibm and musl notices for the port of `sin` in `src/sin.rs`.

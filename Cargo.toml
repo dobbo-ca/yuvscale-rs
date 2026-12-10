@@ -1,0 +1,13 @@
+[package]
+name = "yuvscale"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Downscaler for planar Y'CbCr 4:2:0 frames, 8-bit and 10-bit, held to ffmpeg's zscale (zimg) by a CI gate."
+publish = false
+
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
