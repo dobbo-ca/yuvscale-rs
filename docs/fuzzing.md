@@ -7,7 +7,7 @@ own `Cargo.lock`, so only it depends on `libfuzzer-sys`. cargo-fuzz builds the l
 
 | Target | Input | Checks |
 |---|---|---|
-| `scale` | `[w][h][dw][dh][pads][mode][mode2][samples...]`: sizes 1 to 130, targets up to two past the source, row padding 0 to 15 on each side (none after the last row, so every buffer is the shortest allowed), `u8` or `u16`, depth 8 or 10, both filters, every source and target siting, and optionally `max_pixels` one below the source or a `max_alloc` of 0 to 7 KiB. The samples cycle through the rest of the input, two bytes per `u16`, so every value comes up | `Ok`, or the error the arguments call for (`Upscale`, `PixelLimit`, `AllocLimit`, `Invalid` for `u8` at depth 10, and nothing else); the target's row padding untouched, and every sample untouched after an error; the same result and bytes with `force_scalar(true)`, so the detected tier is held to the scalar code |
+| `scale` | `[w][h][dw][dh][pads][mode][mode2][samples...]`: sizes 1 to 130, targets up to two past the source, row padding 0 to 15 on each side (none after the last row, so every buffer is the shortest allowed), `u8` or `u16`, depth 8 or 10, both filters, every source and target siting, and optionally `max_pixels` one below the source or a `max_alloc` of 0 to 7 KiB. The samples cycle through the rest of the input, two bytes per `u16`, so every value comes up | `Ok`, or the error the arguments call for (`Upscale`, `PixelLimit`, `AllocLimit`, `Invalid` for `u8` at depth 10, and nothing else); the target's row padding untouched, and every sample untouched after an error; the same result and bytes at 4 threads as at 1, and with `force_scalar(true)`, so the detected tier is held to the scalar code |
 | `taps` | `[sw: 2][sh: 2][dw: 2][dh: 2][mode][mode2]`: source sizes 1 to 65536, targets 1 to the source, both filters, every siting pair | every tap row of every axis that is not copied (luma, chroma with the siting pair) fits the source, reads inside it, sums to `2^14` and keeps `sum abs(c) <= 2^15` |
 
 `scale` fails at its first input if the runner has no SIMD tier (unless `YUVSCALE_SIMD=scalar`),
@@ -35,7 +35,9 @@ Seeds (`tests/fuzz/seeds/<target>`, printable bytes):
 - `scale/seed-upscale`: `AACA K!`, 66x66 to 68x66, which must be `Upscale`.
 - `taps/seed-12337`: `0000aaaaKA`, 12337x12337 to 256x256, spline36, centre to bottom.
 
-Not yet: the design's check that 1 and 4 threads give the same bytes waits for the thread pool.
+`scale` runs every input at 1 thread and at 4 threads and requires the same result and bytes. A
+fuzzing build splits a pass into bands of 64 multiply-adds (not `2^18`), so these small frames run
+on several threads ([threading.md](threading.md)).
 
 Run one locally (nightly and cargo-fuzz installed):
 

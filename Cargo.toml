@@ -8,6 +8,8 @@ description = "Downscaler for planar Y'CbCr 4:2:0 frames, 8-bit and 10-bit, held
 publish = false
 
 [dependencies]
+# Worker pool: the caller's or the crate's lazy shared one. See the README (Dependencies).
+rayon = "=1.12.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

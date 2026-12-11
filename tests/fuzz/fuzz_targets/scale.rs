@@ -96,10 +96,18 @@ fn run<S: Px>(
     r.map(|()| dst)
 }
 
-/// The detected tier and the scalar code give the same result and bytes, and the result is `Ok`
-/// or the error the arguments call for.
+/// The detected tier at 1 thread (`limits`) and at 4 threads, and the scalar code, give the same
+/// result and bytes, and the result is `Ok` or the error the arguments call for.
 fn check<S: Px>(spec: &Spec, limits: &Limits, pads: (usize, usize), rest: &[u8]) {
     let tier = run::<S>(spec, limits, pads, rest);
+    let four = Limits {
+        max_threads: 4,
+        ..limits.clone()
+    };
+    assert!(
+        run::<S>(spec, &four, pads, rest) == tier,
+        "4 threads differ from 1"
+    );
     yuvscale::force_scalar(true);
     let scalar = run::<S>(spec, limits, pads, rest);
     yuvscale::force_scalar(false);
@@ -155,7 +163,10 @@ fuzz_target!(|data: &[u8]| {
         chroma: SITINGS[usize::from(mode >> 3) % 6],
         dst_chroma: SITINGS[usize::from(mode2 & 7) % 6],
     };
-    let mut limits = Limits::default();
+    let mut limits = Limits {
+        max_threads: 1,
+        ..Limits::default()
+    };
     if mode2 & 0x40 != 0 {
         limits.max_pixels = (w * h) as u64 - 1;
     }
