@@ -1,5 +1,6 @@
 # CI image: every check runs inside this Dockerfile, so CI and a local `docker buildx build` run the
 # same steps. The crate has no dependencies, so nothing is fetched; CARGO_NET_OFFLINE keeps it so.
+# Only the fuzz stages (below) fetch: nightly, cargo-fuzz and the fuzz crate's libfuzzer-sys.
 FROM rust:1.99.1-bookworm AS toolchain
 RUN rustup component add rustfmt clippy
 WORKDIR /src
@@ -17,8 +18,31 @@ FROM src AS ci
 RUN cargo fmt --check
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && cargo clippy --locked --all-targets --all-features -- -D warnings
+# The tests on each SIMD tier: the detected one (AVX2 on the GitHub runners), YUVSCALE_SIMD=avx2
+# and YUVSCALE_SIMD=scalar. simd_tier_in_use with --nocapture prints the tier each run used, and
+# fails if the asked tier is not the one in use.
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
-    find src examples tests -type f -exec touch {} + && cargo test --locked
+    find src examples tests -type f -exec touch {} + && cargo test --locked \
+    && cargo test --locked --lib -- --nocapture simd_tier_in_use
+RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=avx2 cargo test --locked \
+    && YUVSCALE_SIMD=avx2 cargo test --locked --lib -- --nocapture simd_tier_in_use
+RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=scalar cargo test --locked \
+    && YUVSCALE_SIMD=scalar cargo test --locked --lib -- --nocapture simd_tier_in_use
+
+# The arm64 job (ci.yml) builds this stage on a native arm64 runner: clippy (the NEON module is
+# compiled only there), then the tests on NEON and with YUVSCALE_SIMD=scalar. No fmt: the `test`
+# job checks it, and it does not depend on the target.
+FROM src AS arm64
+RUN --mount=type=cache,id=yuvscale-target-arm64,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + && cargo clippy --locked --all-targets --all-features -- -D warnings
+RUN --mount=type=cache,id=yuvscale-target-arm64,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + && cargo test --locked \
+    && cargo test --locked --lib -- --nocapture simd_tier_in_use
+RUN --mount=type=cache,id=yuvscale-target-arm64,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=scalar cargo test --locked \
+    && YUVSCALE_SIMD=scalar cargo test --locked --lib -- --nocapture simd_tier_in_use
 
 # The gate's binary (examples/gate.rs), built here and run in the trixie `gate` stage: a bookworm
 # binary runs on trixie's newer glibc.
@@ -59,3 +83,21 @@ FROM oracle AS gate
 COPY --from=gate-bin /out/gate /usr/local/bin/gate
 COPY tests/gate/gate.sh /usr/local/bin/gate.sh
 CMD ["bash", "/usr/local/bin/gate.sh"]
+
+# Fuzzing (fuzz.yml): nightly, cargo-fuzz and the fuzz crate's dependencies (libfuzzer-sys) are
+# fetched before `COPY . .`, from the manifests and lockfiles with stub sources, so a new commit
+# fetches nothing. The workflow runs the image with `docker run`, so a BuildKit cache hit cannot
+# skip the fuzzing.
+FROM toolchain AS fuzz-tools
+RUN rustup toolchain install nightly --profile minimal \
+    && CARGO_NET_OFFLINE=false cargo install cargo-fuzz --locked --version 0.13.1
+COPY Cargo.toml Cargo.lock ./
+COPY tests/fuzz/Cargo.toml tests/fuzz/Cargo.lock tests/fuzz/
+RUN mkdir -p src examples tests/fuzz/fuzz_targets && touch src/lib.rs \
+    && echo 'fn main() {}' > examples/gate.rs \
+    && for t in $(sed -n 's#^path = "fuzz_targets/\(.*\)\.rs"$#\1#p' tests/fuzz/Cargo.toml); do echo 'fn main() {}' > tests/fuzz/fuzz_targets/$t.rs; done \
+    && CARGO_NET_OFFLINE=false cargo fetch --locked --manifest-path tests/fuzz/Cargo.toml
+
+FROM fuzz-tools AS fuzz
+COPY . .
+RUN cargo +nightly fuzz build --fuzz-dir tests/fuzz -a

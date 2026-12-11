@@ -1,6 +1,8 @@
 //! The scalar two-pass kernel and the [`Scaler`] that holds its tap tables and intermediate plane.
 //! The arithmetic is zimg 3.0.5's `resize_impl.cpp` C path; the pass order its `resize.cpp`.
 
+use crate::sealed::Sealed;
+use crate::simd::{self, Tier};
 use crate::taps::{Geom, Taps};
 use crate::{
     ChromaLoc, Error, Filter, Frame420, Frame420Mut, Limits, Sample, Spec, cancelled, try_vec,
@@ -59,11 +61,14 @@ struct Plane {
 }
 
 /// How a pass reads and writes: the load (biased by `-32768`), the store of a result already
-/// clamped to `[0, max]`, and the working maximum.
+/// clamped to `[0, max]`, the working maximum, the SIMD tier, and whether a `u16` load is the
+/// depth-8 one (`min(v, 255) << 8`; the tier's loaders need it, the scalar `load` has it).
 struct Io<L, W> {
     load: L,
     store: W,
     max: i32,
+    tier: Tier,
+    shift: bool,
 }
 
 /// `((acc + 8192) >> 14) + 32768`, clamped to `[0, max]`.
@@ -71,8 +76,9 @@ fn finish(acc: i32, max: i32) -> u16 {
     ((acc.wrapping_add(8192) >> 14) + 32768).clamp(0, max) as u16
 }
 
-/// The horizontal pass over `rows` rows. Checks `cancel` before every row.
-fn h_pass<A: Copy, B>(
+/// The horizontal pass over `rows` rows. Checks `cancel` before every row. The SIMD tier does
+/// the outputs it can; the scalar code does the rest.
+fn h_pass<A: Sealed, B>(
     t: &Taps,
     (src, ss): (&[A], usize),
     (dst, ds): (&mut [B], usize),
@@ -80,20 +86,30 @@ fn h_pass<A: Copy, B>(
     io: &Io<impl Fn(A) -> i32, impl Fn(u16) -> B>,
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
-    for (s, d) in src.chunks(ss).zip(dst.chunks_mut(ds)).take(rows) {
+    let fin = |acc| (io.store)(finish(acc, io.max));
+    for (y, (s, d)) in src
+        .chunks(ss)
+        .zip(dst.chunks_mut(ds))
+        .take(rows)
+        .enumerate()
+    {
         cancelled(cancel)?;
-        for ((o, &l), c) in d.iter_mut().zip(&t.left).zip(t.coef.chunks(t.width)) {
+        let rest = src.get(y * ss..).unwrap_or_default();
+        let done = simd::h_row(io.tier, d, rest, t, io.shift, &fin);
+        let outs = d.iter_mut().zip(&t.left).zip(t.coef.chunks(t.width));
+        for ((o, &l), c) in outs.skip(done) {
             let acc = c.iter().zip(s.iter().skip(l)).fold(0i32, |a, (&c, &x)| {
                 a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)))
             });
-            *o = (io.store)(finish(acc, io.max));
+            *o = fin(acc);
         }
     }
     Ok(())
 }
 
-/// The vertical pass over `cols` columns. Checks `cancel` before every output row.
-fn v_pass<A: Copy, B>(
+/// The vertical pass over `cols` columns. Checks `cancel` before every output row. The SIMD
+/// tier does the columns it can; the scalar code does the rest.
+fn v_pass<A: Sealed, B>(
     t: &Taps,
     (src, ss): (&[A], usize),
     (dst, ds): (&mut [B], usize),
@@ -101,17 +117,19 @@ fn v_pass<A: Copy, B>(
     io: &Io<impl Fn(A) -> i32, impl Fn(u16) -> B>,
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
+    let fin = |acc| (io.store)(finish(acc, io.max));
     for ((d, &l), c) in dst.chunks_mut(ds).zip(&t.left).zip(t.coef.chunks(t.width)) {
         cancelled(cancel)?;
         let top = src.get(l.saturating_mul(ss)..).unwrap_or_default();
-        for (j, o) in d.iter_mut().take(cols).enumerate() {
+        let done = simd::v_row(io.tier, d, cols, (top, ss), c, io.shift, &fin);
+        for (j, o) in d.iter_mut().take(cols).enumerate().skip(done) {
             let acc = c
                 .iter()
                 .zip(top.iter().skip(j).step_by(ss))
                 .fold(0i32, |a, (&c, &x)| {
                     a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)))
                 });
-            *o = (io.store)(finish(acc, io.max));
+            *o = fin(acc);
         }
     }
     Ok(())
@@ -167,21 +185,33 @@ impl Plane {
         depth: u32,
         tmp: &mut [u16],
         cancel: &AtomicBool,
+        tier: Tier,
     ) -> Result<(), Error> {
         let max = if depth == 8 { 65535 } else { 1023 };
         let load = |v: S| v.load(depth) - 32768;
         let store = |y: u16| S::store(y, depth);
+        let shift = depth == 8;
         let first = Io {
             load,
             store: |y: u16| y,
             max,
+            tier,
+            shift,
         };
         let last = Io {
             load: |v: u16| i32::from(v) - 32768,
             store,
             max,
+            tier,
+            shift: false,
         };
-        let only = Io { load, store, max };
+        let only = Io {
+            load,
+            store,
+            max,
+            tier,
+            shift,
+        };
         let (sw, sh, dw, dh) = (self.gx.n_s, self.gy.n_s, self.gx.n_d, self.gy.n_d);
         match (&self.h, &self.v) {
             (None, None) => copy(src, dst, (sw, sh), cancel),
@@ -246,7 +276,8 @@ fn check_planes(strides: [usize; 3], lens: [usize; 3], w: usize, h: usize) -> Re
 }
 
 /// A downscaler for one [`Spec`]: the tap tables of every plane and axis, the pass order and the
-/// intermediate plane, built once and reused for every frame. Per frame it allocates nothing.
+/// intermediate plane, built once and reused for every frame. Per frame it allocates nothing (the
+/// first frame of the process reads `YUVSCALE_SIMD` once).
 #[derive(Debug)]
 pub struct Scaler {
     spec: Spec,
@@ -342,6 +373,7 @@ impl Scaler {
         let Scaler {
             luma, chroma, tmp, ..
         } = self;
+        let tier = simd::active();
         let planes = src.planes.iter().zip(src.strides);
         let targets = dst.planes.iter_mut().zip(dst.strides);
         for (i, ((s, ss), (d, ds))) in planes.zip(targets).enumerate() {
@@ -352,6 +384,7 @@ impl Scaler {
                 spec.depth,
                 tmp.as_mut_slice(),
                 cancel,
+                tier,
             )?;
         }
         Ok(())
@@ -435,11 +468,42 @@ pub fn reference<S: Sample>(
     Ok(())
 }
 
+/// Fuzz hook (`--cfg fuzzing` only): builds the taps of every axis of `spec` (luma, and chroma
+/// with its source and target sitings) that is not copied, and checks each row: its width fits
+/// the source, it reads inside the source, it sums to `2^14`, and `sum |c| <= 2^15`. Not for
+/// callers.
+///
+/// # Errors
+///
+/// The first row that breaks a rule, described.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn fuzz_taps(spec: &Spec) -> Result<(), String> {
+    let off = AtomicBool::new(false);
+    for g in geoms(spec, false).into_iter().chain(geoms(spec, true)) {
+        if g.skip {
+            continue;
+        }
+        let w = g.span();
+        if w > g.n_s {
+            return Err(format!("{g:?}: width {w}"));
+        }
+        let t = Taps::new(spec.filter, &g, w, &off).map_err(|e| format!("{g:?}: {e}"))?;
+        for (i, (&l, c)) in t.left.iter().zip(t.coef.chunks(w)).enumerate() {
+            let sum: i32 = c.iter().map(|&c| i32::from(c)).sum();
+            let abs: i32 = c.iter().map(|&c| i32::from(c).abs()).sum();
+            if l + w > g.n_s || sum != 16384 || abs > 1 << 15 {
+                return Err(format!("{g:?} row {i}: left {l}, sum {sum}, sum |c| {abs}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::CANCEL_AT;
-    use crate::sealed::Sealed;
 
     const FILTERS: [Filter; 2] = [Filter::Lanczos3, Filter::Spline36];
 
@@ -1080,6 +1144,74 @@ mod tests {
         let r = sc.scale(&mut dst.frame_mut(), &src.frame(), &l, &off);
         at(0);
         assert_eq!(r, Ok(()));
+    }
+
+    /// Scales `src` into `dst` with `sp` on `tier` and on scalar; both give the same bytes,
+    /// padding included.
+    fn tier_case<S: Sample + PartialEq + std::fmt::Debug>(
+        r: &mut Rng,
+        sp: &Spec,
+        tier: Tier,
+        mut sample: impl FnMut(&mut Rng) -> S,
+        fill: S,
+    ) {
+        let (pin, pout) = ((r.step() % 20) as usize, (r.step() % 20) as usize);
+        let src = Img::new(sp.src.0, sp.src.1, pin, |_, _, _| sample(r));
+        let off = AtomicBool::new(false);
+        let mut sc = Scaler::new(sp, &Limits::default(), &off).unwrap();
+        let out = [tier, Tier::Scalar].map(|t| {
+            let mut dst = Img::new(sp.dst.0, sp.dst.1, pout, |_, _, _| fill);
+            let Scaler {
+                luma, chroma, tmp, ..
+            } = &mut sc;
+            for (i, (s, d)) in src.p.iter().zip(dst.p.iter_mut()).enumerate() {
+                let p = if i == 0 { &*luma } else { &*chroma };
+                let (ss, ds) = (src.strides[i], dst.strides[i]);
+                p.run(
+                    (s.as_slice(), ss),
+                    (d.as_mut_slice(), ds),
+                    sp.depth,
+                    tmp.as_mut_slice(),
+                    &off,
+                    t,
+                )
+                .unwrap();
+            }
+            dst
+        });
+        let [got, want] = out;
+        assert_eq!(got.p, want.p, "{tier:?} {sp:?}");
+    }
+
+    /// Every SIMD tier the host has gives the scalar bytes, padding included: random sizes 1 to
+    /// 70 (both, one or no axis changed, either pass order), both filters, random siting pairs,
+    /// `u8` and `u16` at depth 8 (values above 255 included) and `u16` at depth 10 (values above
+    /// 1023 included), random samples with 0 and the maximum mixed in, row padding 0 to 19.
+    #[test]
+    fn tiers_match_scalar() {
+        let mut r = Rng(2024);
+        for tier in simd::tiers() {
+            for case in 0..400 {
+                let (sw, sh) = (1 + r.step() % 70, 1 + r.step() % 70);
+                let (dw, dh) = (1 + r.step() % sw, 1 + r.step() % sh);
+                let size = |w: u32, h: u32| (w as usize, h as usize);
+                let sp = Spec {
+                    chroma: SITINGS[(r.step() % 6) as usize],
+                    dst_chroma: SITINGS[(r.step() % 6) as usize],
+                    ..spec(size(sw, sh), size(dw, dh), 8, FILTERS[case % 2])
+                };
+                let edge = |r: &mut Rng, top: u16| match r.step() % 8 {
+                    0 => 0,
+                    1 => top,
+                    2 => r.step() as u16,
+                    _ => (r.step() % (u32::from(top) + 1)) as u16,
+                };
+                tier_case(&mut r, &sp, tier, |r| edge(r, 255) as u8, 7u8);
+                tier_case(&mut r, &sp, tier, |r| edge(r, 255), 7u16);
+                let sp = Spec { depth: 10, ..sp };
+                tier_case(&mut r, &sp, tier, |r| edge(r, 1023), 7u16);
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,29 @@
+[package]
+name = "yuvscale-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+yuvscale = { path = "../.." }
+
+# Not part of the root package: only this crate may depend on libfuzzer-sys.
+[workspace]
+
+[[bin]]
+name = "scale"
+path = "fuzz_targets/scale.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "taps"
+path = "fuzz_targets/taps.rs"
+test = false
+doc = false
+bench = false

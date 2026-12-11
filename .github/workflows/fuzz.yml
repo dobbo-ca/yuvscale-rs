@@ -1,0 +1,89 @@
+name: fuzz
+on:
+  schedule: [{ cron: '41 5 * * 3' }]
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: Seconds per target
+        default: '600'
+permissions:
+  contents: read
+# A new run waits for the one before it; it does not cancel it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  # Every target on the best tier the runner has (AVX2 on the GitHub-hosted runners). No
+  # YUVSCALE_SIMD=avx2 leg: AVX2 is the best x86_64 tier, so it would fuzz the same code.
+  fuzz:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [scale, taps]
+    timeout-minutes: 60
+    env:
+      MAX_TOTAL_TIME: ${{ inputs.max_total_time || '600' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false, persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: .github/ci/Dockerfile
+          target: fuzz
+          load: true
+          push: false
+          tags: yuvscale-fuzz:local
+          cache-from: type=gha,scope=yuvscale-rs-fuzz
+          cache-to: type=gha,mode=max,scope=yuvscale-rs-fuzz
+      # docker run, not a RUN layer: a BuildKit cache hit would skip the fuzzing. Seeds are in
+      # tests/fuzz/seeds/<target>; new inputs go to the first corpus dir. An allocation past the
+      # limits is a crash.
+      - run: >
+          docker run --name fuzz -e MAX_TOTAL_TIME -e TARGET=${{ matrix.target }} yuvscale-fuzz:local
+          sh -c 'mkdir -p tests/fuzz/corpus/$TARGET && cargo +nightly fuzz run --fuzz-dir tests/fuzz $TARGET
+          tests/fuzz/corpus/$TARGET tests/fuzz/seeds/$TARGET --
+          -max_total_time=$MAX_TOTAL_TIME -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=512'
+      - if: failure()
+        run: docker cp fuzz:/src/tests/fuzz/artifacts/${{ matrix.target }} ./crashers
+      - if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crashers-${{ matrix.target }}
+          path: crashers
+
+  # The NEON tier: the scale target on a native arm64 runner, with the same `fuzz` stage and the
+  # same `cargo +nightly fuzz run` command (sanitizer on). `taps` has no SIMD code.
+  fuzz-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env:
+      MAX_TOTAL_TIME: ${{ inputs.max_total_time || '600' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false, persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: .github/ci/Dockerfile
+          target: fuzz
+          load: true
+          push: false
+          tags: yuvscale-fuzz-arm64:local
+          cache-from: type=gha,scope=yuvscale-rs-fuzz-arm64
+          cache-to: type=gha,mode=max,scope=yuvscale-rs-fuzz-arm64
+      - run: >
+          docker run --name fuzz -e MAX_TOTAL_TIME -e TARGET=scale yuvscale-fuzz-arm64:local
+          sh -c 'mkdir -p tests/fuzz/corpus/$TARGET && cargo +nightly fuzz run --fuzz-dir tests/fuzz $TARGET
+          tests/fuzz/corpus/$TARGET tests/fuzz/seeds/$TARGET --
+          -max_total_time=$MAX_TOTAL_TIME -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=512'
+      - if: failure()
+        run: docker cp fuzz:/src/tests/fuzz/artifacts/scale ./crashers
+      - if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crashers-scale-arm64
+          path: crashers
