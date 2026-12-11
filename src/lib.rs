@@ -49,14 +49,20 @@ mod limits;
 #[cfg(any(test, feature = "reference"))]
 mod model;
 mod scaler;
+mod simd;
 mod sin;
 mod taps;
 
 pub use error::Error;
 pub use limits::Limits;
+#[cfg(fuzzing)]
+pub use scaler::fuzz_taps;
 #[cfg(feature = "reference")]
 pub use scaler::reference;
 pub use scaler::{Scaler, scale};
+#[cfg(fuzzing)]
+pub use simd::force_scalar;
+pub use simd::tier;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -75,6 +81,14 @@ mod sealed {
         /// A result at the working depth back to a sample: round half to even and clamp to 255
         /// at depth 8, as it is at depth 10.
         fn store(y: u16, depth: u32) -> Self;
+        /// A run of samples by its real type, for the SIMD loaders.
+        fn view<const N: usize>(c: &[Self; N]) -> View<'_, N>;
+    }
+
+    /// A run of `u8` or `u16` samples.
+    pub enum View<'a, const N: usize> {
+        U8(&'a [u8; N]),
+        U16(&'a [u16; N]),
     }
 
     impl Sealed for u8 {
@@ -85,10 +99,16 @@ mod sealed {
         fn store(y: u16, _: u32) -> u8 {
             super::narrow(y)
         }
+        fn view<const N: usize>(c: &[u8; N]) -> View<'_, N> {
+            View::U8(c)
+        }
     }
 
     impl Sealed for u16 {
         const MAX_DEPTH: u32 = 10;
+        fn view<const N: usize>(c: &[u16; N]) -> View<'_, N> {
+            View::U16(c)
+        }
         fn load(self, depth: u32) -> i32 {
             if depth == 8 {
                 i32::from(self.min(255)) << 8

@@ -127,6 +127,11 @@ Raw planar frames, `u8` at depth 8 and little-endian `u16` at depth 10. `IN` and
 zscale's siting names. It needs the `reference` feature:
 `cargo build --release --features reference --example gate`.
 
+It runs the SIMD tier the crate detects, so on the GitHub-hosted `ubuntu-24.04` runners the gate
+holds the AVX2 passes to zscale. Every tier gives the scalar bytes (`docs/safety.md`; the unit
+tests and the `scale` fuzz target check it), so the gate's results hold for the scalar and NEON
+tiers too. `YUVSCALE_SIMD=scalar` in the container's environment would run it on scalar.
+
 ## Running it locally
 
 ```sh

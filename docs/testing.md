@@ -1,12 +1,18 @@
 # Testing
 
-CI (`.github/workflows/ci.yml`) has three jobs, all on GitHub-hosted `ubuntu-24.04` runners, all
-built from `.github/ci/Dockerfile`:
+CI (`.github/workflows/ci.yml`) has four jobs, all on GitHub-hosted runners, all built from
+`.github/ci/Dockerfile`:
 
-- `test`: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings` and
-  `cargo test`.
+- `test` (`ubuntu-24.04`): `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D
+  warnings`, then `cargo test` three times: on the detected SIMD tier (AVX2), with
+  `YUVSCALE_SIMD=avx2` and with `YUVSCALE_SIMD=scalar`. After each, `simd_tier_in_use` runs with
+  `--nocapture`, so the log shows the tier each run used.
+- `arm64` (`ubuntu-24.04-arm`, every PR): clippy as above (the NEON module is compiled only on
+  aarch64), then `cargo test` on NEON and with `YUVSCALE_SIMD=scalar`. No fmt check; `test` has it.
 - `gate`: the scaler gate below, on every PR.
 - `gate-clips`: the gate on real clips, on `main`, by dispatch and weekly.
+
+`fuzz.yml` fuzzes weekly: [fuzzing.md](fuzzing.md).
 
 ## Unit tests
 
@@ -29,6 +35,9 @@ built from `.github/ci/Dockerfile`:
 | `limits_at_the_boundary` | `src/scaler.rs` | `max_pixels` and `max_alloc` at the boundary (the need in `AllocLimit::got` passes, one byte less does not), a kept `Scaler` held to each call's limits, refused calls leave the target untouched |
 | `cancel` | `src/scaler.rs` | a pre-set flag returns `Cancelled` with the target untouched; a test hook fails the Nth check, and every check of a call (one per output row of every pass) cancels it |
 | `pass_order` | `src/scaler.rs` | zimg's pass-order rule |
+| `passes_match_scalar` | `src/simd/mod.rs` | the vertical and horizontal pass of every SIMD tier the host has (the test fails on x86_64 without AVX2 or aarch64 without NEON) give the scalar `i32` sum, bit for bit: widths 1 to 70, 1 to 16 vertical and 1 to 40 horizontal taps, random strides, unaligned starts and tap positions, taps over the whole `i16` range (wrapping included), random, all-0, all-max and mixed-extreme samples, `u8`, `u16` with the depth-8 load (above 255 included) and `u16` as it is; the count each returns is the whole steps that fit, and outputs past it are untouched |
+| `tiers_match_scalar` | `src/scaler.rs` | whole frames through every pass on each SIMD tier and on scalar give the same bytes, padding included: 400 random size pairs 1 to 70 (both, one or no axis changed, either pass order), both filters, random siting pairs, `u8` and `u16` at depth 8 and `u16` at depth 10, with 0, the maximum and out-of-range `u16` mixed in, row padding 0 to 19 |
+| `simd_tier_in_use` | `src/simd/mod.rs` | prints the tier (`--nocapture`); fails when `YUVSCALE_SIMD` asked for a tier that is not in use (`scalar`, `avx2` on x86_64, `avx512`, which has no tier yet), or when no tier runs on a host that has one |
 
 ## The scaler gate
 

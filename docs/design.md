@@ -346,7 +346,7 @@ pub enum Error {
 | Tier | Vertical pass | Horizontal pass |
 |---|---|---|
 | scalar | reference, always built | reference |
-| AVX2 | 16 columns per step: two rows interleaved, `vpmaddwd` with a tap pair, `i32` sums | per output, taps in 16-lane chunks, 4 outputs summed together |
+| AVX2 | 16 columns per step: two rows interleaved, `vpmaddwd` with a tap pair, `i32` sums | per output, taps in 16-lane chunks, 4 outputs summed together (not done in PR 3: one output at a time) |
 | NEON | 8 columns per step, `vmlal_s16` | per output, 8-lane chunks |
 | AVX-512 | only if the bench shows it beats AVX2 by 10% or more | same rule |
 
@@ -355,7 +355,8 @@ pub enum Error {
   narrow to `u8` with round-half-even. The scalar code is the same arithmetic.
 - The horizontal pass reads rows with 16 samples of slack: the intermediate is allocated with it,
   and source rows (when horizontal runs first) are first copied into a padded row buffer, which
-  also widens `u8`.
+  also widens `u8`. PR 3 does not pad: the horizontal pass uses masked taps that read to the end
+  of the plane instead (see `docs/safety.md`).
 - Detected once, best first. `YUVSCALE_SIMD=scalar` forces scalar, `avx2` caps x86_64 at AVX2,
   `avx512` asks for AVX-512. Unlike raster-rs, a tier the CPU lacks is not a panic: the crate runs the
   best tier it has, and the test `simd_tier_in_use` fails when the asked tier is not in use.
@@ -583,7 +584,7 @@ the fastest of 5 interleaved rounds. The table goes to the job summary.
 | Piece | From raster-rs | Change |
 |---|---|---|
 | `.github/ci/Dockerfile` | stages `toolchain` (fetch offline), `src`, `ci`, `arm64`, `bench`; cache mounts with `sharing=locked`; touch sources before each cargo run | add `oracle` (`FROM debian:trixie`: ffmpeg 7.1, zimg 3.0.5, `ssimulacra2`) and `gate` (`FROM oracle` plus the `examples/gate` binary); no Go stages |
-| `ci.yml` | `test` on every PR, `arm64` on `main` and dispatch, BuildKit with the Actions cache, pinned action SHAs | add `gate` (synthetic, every PR) and `gate-clips` (`main`, dispatch, weekly); `avx512-sde` only once an AVX-512 tier exists |
+| `ci.yml` | `test` on every PR, `arm64` on `main` and dispatch, BuildKit with the Actions cache, pinned action SHAs | add `gate` (synthetic, every PR) and `gate-clips` (`main`, dispatch, weekly); `arm64` runs on every PR, since the NEON module only compiles there; `avx512-sde` only once an AVX-512 tier exists |
 | `fuzz.yml`, `bench.yml` | schedule, concurrency, limits | targets and bench rows above |
 | `rust-toolchain.toml`, edition 2024 | 1.99.1 | same |
 | Lints | deny `unwrap`, `expect`, `panic` outside tests; `cfg(fuzzing)` check | same |

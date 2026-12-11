@@ -18,7 +18,7 @@ a real cap (nothing passes), not "use the default".
   `Error::OutOfMemory`. Default use: 3840x2160 to 1920x1080 at depth 10 needs about 8 MiB (the intermediate plane).
 - There is no separate maximum width or height: `max_pixels` and `max_alloc` bound every buffer,
   and all size arithmetic is checked (an overflow is `Error::Invalid("size overflows")`).
-- The caller's frames are not charged. `Scaler::scale` allocates nothing.
+- The caller's frames are not charged. `Scaler::scale` allocates nothing (the first frame of the process reads `YUVSCALE_SIMD` once).
 - This version runs on the calling thread. `max_threads` and a thread pool come with threading.
 
 ## Errors

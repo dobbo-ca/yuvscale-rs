@@ -2,11 +2,11 @@
 
 Downscaler for planar Y'CbCr 4:2:0 video frames, 8-bit and 10-bit, in pure Rust. MIT licensed.
 
-Status: first release in progress. This version has the scalar kernel for depth 8 (`u8` or `u16`
-samples) and depth 10 (`u16`), both filters, all six chroma sitings and siting conversion, held
-to ffmpeg's `zscale` by the CI gate (odd sizes: luma against zscale on 4:4:4 frames, chroma
-against the crate's f64 model). SIMD and threads follow; the plan is in
-[docs/design.md](docs/design.md) (section 14).
+Status: first release in progress. This version has the two-pass kernel for depth 8 (`u8` or
+`u16` samples) and depth 10 (`u16`), scalar, AVX2 and NEON, every tier bit-exact with scalar,
+both filters, all six chroma sitings and siting conversion, held to ffmpeg's `zscale` by the CI
+gate (odd sizes: luma against zscale on 4:4:4 frames, chroma against the crate's f64 model).
+Threads follow; the plan is in [docs/design.md](docs/design.md) (section 14).
 
 - Separable Lanczos-3 or spline36, the definitions of zimg (the library behind ffmpeg's `zscale`).
 - Chroma siting taken from the source (all six H.273 locations) and kept or resampled to another
@@ -22,7 +22,7 @@ First users: a video transcoder and its independent verification gate (`vidcopy-
 
 ## Use
 
-Build a `Scaler` once per size pair and call `scale` per frame (it allocates nothing per frame),
+Build a `Scaler` once per size pair and call `scale` per frame (it allocates nothing per frame; the first frame of the process reads `YUVSCALE_SIMD` once),
 or call `yuvscale::scale` once. The crate documentation has an example.
 
 | Type | What |
@@ -34,6 +34,9 @@ or call `yuvscale::scale` once. The crate documentation has an example.
 | `Limits` | `max_pixels`, `max_alloc` ([docs/limits.md](docs/limits.md)) |
 | `Error` | `Invalid`, `Upscale`, `PixelLimit`, `AllocLimit`, `OutOfMemory`, `Cancelled` |
 
+The SIMD tier (AVX2 on x86_64, NEON on aarch64) is detected once; `yuvscale::tier()` names the
+one in use, and `YUVSCALE_SIMD=scalar` forces scalar ([docs/safety.md](docs/safety.md)).
+
 A caller that rounds a long side to an even number must round a tie down: `1281x721` to
 `1280x720` is a downscale, to `1282x720` an upscale, which fails.
 
@@ -43,5 +46,8 @@ A caller that rounds a long side to an even number must round a tie down: `1281x
 - [docs/limits.md](docs/limits.md): resource limits, errors and cancellation.
 - [docs/testing.md](docs/testing.md): the unit tests and the CI jobs.
 - [docs/gate.md](docs/gate.md): the scaler gate against zscale, its cases, clips and artifacts.
+- [docs/safety.md](docs/safety.md): the SIMD tiers, their dispatch, why they equal scalar, and
+  every `unsafe`.
+- [docs/fuzzing.md](docs/fuzzing.md): the fuzz targets and the weekly fuzz job.
 
 `NOTICE` holds the fdlibm and musl notices for the port of `sin` in `src/sin.rs`.
