@@ -12,6 +12,9 @@
 # A [[file]] is downloaded from `url` and must match `sha256`. An empty sha256 fails the job, and
 # the job prints the hash it got, to be checked and pinned here. With `unzip = "true"` the file is
 # a zip, extracted into the clips folder after the hash check (the Blender movies ship zipped).
+# With `stream = "true"` the movie at `url` is not downloaded: ffmpeg reads it over HTTP from
+# `seek` seconds in and writes only the gate's 8 frames, as 8-bit 4:2:0 y4m named `name`; the
+# hash is of that y4m.
 # Attribution: tests/gate/README.md.
 
 [[clip]]
@@ -120,3 +123,33 @@ clip = "sparks"
 name = "SPARKS_HDR10_4K_2020_PQ_1000nits_02007.tif"
 url = "https://s3.amazonaws.com/download.opencontent.netflix.com/sparks/HDR10_1000nit_PQ_2020_image_sequence/SPARKS_HDR10_4K_2020_PQ_1000nits_02007.tif"
 sha256 = "15d334353a537badf8d2ece0e69f86137f21d9c7cfdc475e81357cabba469323"
+
+# Sol Levante (Netflix Open Content), SDR UHD 24 fps QuickTime movie, 16 GB: streamed, not
+# downloaded. Its frames are converted to 8-bit 4:2:0 by a plain pixel-format conversion if the
+# master is not already that (the gate compares yuvscale and zscale on the same extracted frames).
+# Its licence text is the same file as Sparks' (same sha256, read 2026-12-10).
+[[clip]]
+name = "sollevante"
+enabled = "true"
+licence = "CC BY 4.0"
+variant = "sdr8"
+crop = "3840x2160"
+targets = "1920x1080 1280x720 640x360"
+seek = "0"
+input = "SolLevante_SDR_UHD_60s.y4m"
+licence_file = "SolLevante-creative-commons-attribution-4-intl-public-license.txt"
+licence_line = "Creative Commons Attribution 4.0 International Public License"
+
+[[file]]
+clip = "sollevante"
+name = "SolLevante-creative-commons-attribution-4-intl-public-license.txt"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/SolLevante/creative-commons-attribution-4-intl-public-license.txt"
+sha256 = "7d3512159f970cdcf296e8404be05947228d0bfaf72801cb5b3077f4330f71f9"
+
+[[file]]
+clip = "sollevante"
+name = "SolLevante_SDR_UHD_60s.y4m"
+stream = "true"
+seek = "60"
+url = "https://s3.amazonaws.com/download.opencontent.netflix.com/SolLevante/sdr/SolLevante_SDR_UHD_24fps.mov"
+sha256 = "02ffed2156773fbaa73f086c68d7c5592790405eb7135bbe84eb3effb7752643"

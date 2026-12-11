@@ -96,13 +96,8 @@ jobs:
         with:
           path: clips
           key: gate-clips-${{ hashFiles('tests/gate/clips.toml') }}
-      - name: Fetch clips
-        run: bash tests/gate/fetch-clips.sh tests/gate/clips.toml clips
-      - if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: clips
-          key: gate-clips-${{ hashFiles('tests/gate/clips.toml') }}
+      # Built before the fetch: a streamed clip is extracted by the image's ffmpeg (on the default
+      # bridge network), so its bytes match the pinned hash.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
@@ -113,6 +108,15 @@ jobs:
           push: false
           tags: yuvscale-gate:local
           cache-from: type=gha,scope=yuvscale-rs-gate
+      - name: Fetch clips
+        env:
+          FFMPEG: docker run --rm yuvscale-gate:local ffmpeg
+        run: bash tests/gate/fetch-clips.sh tests/gate/clips.toml clips
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: clips
+          key: gate-clips-${{ hashFiles('tests/gate/clips.toml') }}
       - name: Gate
         run: |
           mkdir -p gate-out

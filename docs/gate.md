@@ -74,10 +74,16 @@ Every row runs all six sources and both filters: 828 cases.
 - It downloads each file of an enabled clip unless the cached copy already matches its hash, and
   checks the SHA-256. An empty or wrong hash fails the job and prints the hash it got: a new
   file is pinned by checking that hash and writing it into `clips.toml`. A file marked
-  `unzip = "true"` (the Blender movies, published as `.mov.zip`) is then extracted.
+  `unzip = "true"` (the Blender movies, published as `.mov.zip`) is then extracted. A file
+  marked `stream = "true"` (Sol Levante, a 16 GB movie) is not downloaded: the gate image's
+  ffmpeg reads it over HTTP with an input seek (`-ss` before `-i`) and writes only the 8 frames,
+  as 8-bit 4:2:0 y4m (a plain pixel-format conversion if the master is not already that). The
+  conversion is bit-exact (`-sws_flags +accurate_rnd+bitexact`) and the hash pinned is that of
+  the y4m, so it holds while the image's ffmpeg is unchanged. The conversion does not bias
+  the gate: yuvscale and zscale both scale the same extracted frames.
 - A clip with a `licence_file` is used only if that text, fetched with the clip, has the
   `licence_line` as a whole line and names no NonCommercial or NoDerivatives term. Otherwise the
-  clip is left out (the report says so) and the HLG cases stay synthetic.
+  clip is left out (the report says so).
 - It writes `ready.tsv` (the clips the gate runs) and `report.md` (added to the job summary).
 
 The files are kept with `actions/cache`, keyed on the hash of `clips.toml`, and saved as soon as
@@ -89,6 +95,7 @@ on a PR, and nothing is committed. Attribution: `tests/gate/README.md`.
 | Big Buck Bunny 1080p (Blender Foundation) | CC BY 3.0 | 8-bit SDR, 1920x1080 to 1280x720 and 640x360. Disabled: download.blender.org answers HTTP 403 to GitHub-hosted runners |
 | Tears of Steel 1080p (Blender Foundation) | CC BY 3.0 | 8-bit SDR, 1920x800 to 1280x532 and 960x400. Disabled, as Big Buck Bunny |
 | Sparks (Netflix Open Content), 8 frames of the HDR10 image sequence | CC BY 4.0, checked in the shipped licence text | PQ BT.2020 RGB, centre 3840x2160 converted to 10-bit HLG (`transferin=smpte2084:primariesin=2020`), to 1920x1080 |
+| Sol Levante (Netflix Open Content), 8 frames of the SDR UHD movie from 60 s, streamed | CC BY 4.0, checked in the shipped licence text | 8-bit SDR, 3840x2160 to 1920x1080, 1280x720 and 640x360 |
 
 Each clip: 8 frames, both filters, `left` siting, the zscale leg.
 
@@ -125,6 +132,7 @@ zscale's siting names. It needs the `reference` feature:
 ```sh
 docker buildx build -f .github/ci/Dockerfile --target gate -t yuvscale-gate --load .
 docker run --rm -v "$PWD/gate-out:/out" yuvscale-gate
-# Real clips, after bash tests/gate/fetch-clips.sh tests/gate/clips.toml clips:
+# Real clips, after
+# FFMPEG="docker run --rm yuvscale-gate ffmpeg" bash tests/gate/fetch-clips.sh tests/gate/clips.toml clips:
 docker run --rm -e CLIPS=/clips -v "$PWD/clips:/clips:ro" -v "$PWD/gate-out:/out" yuvscale-gate
 ```
