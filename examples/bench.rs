@@ -20,10 +20,12 @@ use std::time::Instant;
 use yuvscale::{ChromaLoc, Filter, Frame420, Frame420Mut, Limits, Scaler, Spec};
 
 type Res<T> = Result<T, Box<dyn Error>>;
+/// (source size, target size, frames per timing).
+type Case = ((usize, usize), (usize, usize), usize);
 
 /// Source and target luma sizes, and frames per timing (the source file has `SRC_FRAMES`, used
 /// in turn).
-const CASES: [((usize, usize), (usize, usize), usize); 3] = [
+const CASES: [Case; 3] = [
     ((1920, 1080), (1280, 720), 48),
     ((3840, 2160), (1920, 1080), 16),
     ((1280, 720), (640, 360), 96),
@@ -39,7 +41,7 @@ fn strides((w, _): (usize, usize)) -> [usize; 3] {
     [w, w.div_ceil(2), w.div_ceil(2)]
 }
 
-fn case(i: usize) -> Res<((usize, usize), (usize, usize), usize)> {
+fn case(i: usize) -> Res<Case> {
     Ok(*CASES.get(i).ok_or("no such case")?)
 }
 
