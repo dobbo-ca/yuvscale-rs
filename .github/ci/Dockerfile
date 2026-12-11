@@ -1,9 +1,13 @@
 # CI image: every check runs inside this Dockerfile, so CI and a local `docker buildx build` run the
-# same steps. The crate has no dependencies, so nothing is fetched; CARGO_NET_OFFLINE keeps it so.
-# Only the fuzz stages (below) fetch: nightly, cargo-fuzz and the fuzz crate's libfuzzer-sys.
+# same steps. The crate's one dependency (rayon) is fetched in the toolchain stage, from the manifest
+# and lockfile with stub sources, before the source is copied; every later stage builds offline
+# from that layer. The fuzz stages (below) also fetch nightly, cargo-fuzz and libfuzzer-sys.
 FROM rust:1.99.1-bookworm AS toolchain
 RUN rustup component add rustfmt clippy
 WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src examples && touch src/lib.rs && echo 'fn main() {}' > examples/gate.rs \
+    && cargo fetch --locked && rm -rf src examples
 ENV CARGO_NET_OFFLINE=true
 
 FROM toolchain AS src
@@ -83,6 +87,24 @@ FROM oracle AS gate
 COPY --from=gate-bin /out/gate /usr/local/bin/gate
 COPY tests/gate/gate.sh /usr/local/bin/gate.sh
 CMD ["bash", "/usr/local/bin/gate.sh"]
+
+# The bench (bench.yml, docs/benchmarks.md): examples/bench.rs, built here, run in the trixie
+# `bench` stage with the gate's ffmpeg and zscale (zimg 3.0.5). No ssimulacra2, so the bench does
+# not wait for libjxl. The workflow runs it with `docker run`, so a BuildKit cache hit cannot
+# skip the timing.
+FROM src AS bench-bin
+RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + && cargo build --locked --release --example bench \
+    && mkdir -p /out && cp target/release/examples/bench /out/bench
+
+FROM debian:trixie AS bench
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+RUN ffmpeg -hide_banner -version | head -n 1 && dpkg-query -W 'libzimg*' \
+    && ffmpeg -hide_banner -filters | grep -w zscale
+COPY --from=bench-bin /out/bench /usr/local/bin/bench
+CMD ["bench"]
 
 # Fuzzing (fuzz.yml): nightly, cargo-fuzz and the fuzz crate's dependencies (libfuzzer-sys) are
 # fetched before `COPY . .`, from the manifests and lockfiles with stub sources, so a new commit

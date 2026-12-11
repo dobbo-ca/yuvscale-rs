@@ -1,6 +1,7 @@
 //! The scalar two-pass kernel and the [`Scaler`] that holds its tap tables and intermediate plane.
 //! The arithmetic is zimg 3.0.5's `resize_impl.cpp` C path; the pass order its `resize.cpp`.
 
+use crate::parallel::{ThreadPool, pool_for};
 use crate::sealed::Sealed;
 use crate::simd::{self, Tier};
 use crate::taps::{Geom, Taps};
@@ -8,6 +9,7 @@ use crate::{
     ChromaLoc, Error, Filter, Frame420, Frame420Mut, Limits, Sample, Spec, cancelled, try_vec,
 };
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, PoisonError};
 
 /// zimg's `resize_h_first`, with `xs`, `ys` the per-axis scales (`n_d / width`).
 fn h_first(xs: f64, ys: f64) -> bool {
@@ -76,63 +78,154 @@ fn finish(acc: i32, max: i32) -> u16 {
     ((acc.wrapping_add(8192) >> 14) + 32768).clamp(0, max) as u16
 }
 
-/// The horizontal pass over `rows` rows. Checks `cancel` before every row. The SIMD tier does
-/// the outputs it can; the scalar code does the rest.
-fn h_pass<A: Sealed, B>(
+/// The cancel flag, the thread cap (at least 1) and the caller's pool of one call.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    cancel: &'a AtomicBool,
+    threads: usize,
+    pool: &'a Option<ThreadPool>,
+}
+
+/// A band of a pass has at least this many multiply-adds: about 260 us scalar and 40 us on AVX2,
+/// above the cost of handing a band to a pool worker. Tests and fuzzing use 64, so small frames
+/// split too.
+const MIN_BAND_WORK: usize = if cfg!(any(test, fuzzing)) {
+    64
+} else {
+    1 << 18
+};
+
+// Pool tasks started by calls made on this thread, for the tests.
+#[cfg(test)]
+thread_local! {
+    static SPAWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Runs `f(first, n, band)` over the `rows` rows of `dst` (stride `ds`), each band `n` whole
+/// rows from row `first`, on up to `ctx.threads` threads: the calling one and workers of the
+/// pool (the caller's, else the shared one), each taking the next band until none is left. A
+/// row's bytes never depend on the band or thread that wrote it. One thread, or too little work
+/// (`row_work` multiply-adds a row) for two bands, runs `f` once on the calling thread and
+/// touches no pool. The error is the calling thread's, else the first worker's.
+fn bands<B: Send>(
+    (dst, ds): (&mut [B], usize),
+    rows: usize,
+    row_work: usize,
+    ctx: Ctx<'_>,
+    f: impl Fn(usize, usize, &mut [B]) -> Result<(), Error> + Sync,
+) -> Result<(), Error> {
+    let most = (rows.saturating_mul(row_work) / MIN_BAND_WORK).min(rows);
+    let threads = ctx.threads.min(most);
+    if threads <= 1 {
+        return f(0, rows, dst);
+    }
+    let Some(pool) = pool_for(ctx.pool, threads) else {
+        return f(0, rows, dst);
+    };
+    let threads = threads.min(pool.threads().saturating_add(1));
+    // About four bands a thread, so a thread that starts late does not hold the pass up.
+    let per = rows.div_ceil(most.min(threads.saturating_mul(4)));
+    let next = Mutex::new((0, dst));
+    let work = || -> Result<(), Error> {
+        loop {
+            let (first, n, band) = {
+                let mut g = next.lock().unwrap_or_else(PoisonError::into_inner);
+                let (y, rest) = &mut *g;
+                if *y >= rows {
+                    return Ok(());
+                }
+                let n = per.min(rows - *y);
+                let all = std::mem::take(rest);
+                let (band, tail) = all.split_at_mut(n.saturating_mul(ds).min(all.len()));
+                *rest = tail;
+                let first = *y;
+                *y += n;
+                (first, n, band)
+            };
+            f(first, n, band)?;
+        }
+    };
+    let work = &work;
+    let mut res: Vec<Result<(), Error>> = vec![Ok(()); threads];
+    pool.0.in_place_scope(|s| {
+        let mut outs = res.iter_mut();
+        let mine = outs.next();
+        for out in outs {
+            s.spawn(move |_| *out = work());
+        }
+        #[cfg(test)]
+        SPAWNED.with(|c| c.set(c.get() + threads - 1));
+        if let Some(out) = mine {
+            *out = work();
+        }
+    });
+    res.into_iter().collect()
+}
+
+/// The horizontal pass over `rows` rows, in bands. Checks `cancel` before every row. The SIMD
+/// tier does the outputs it can; the scalar code does the rest.
+fn h_pass<A: Sealed, B: Send>(
     t: &Taps,
     (src, ss): (&[A], usize),
     (dst, ds): (&mut [B], usize),
     rows: usize,
-    io: &Io<impl Fn(A) -> i32, impl Fn(u16) -> B>,
-    cancel: &AtomicBool,
+    io: &Io<impl Fn(A) -> i32 + Sync, impl Fn(u16) -> B + Sync>,
+    ctx: Ctx<'_>,
 ) -> Result<(), Error> {
     let fin = |acc| (io.store)(finish(acc, io.max));
-    for (y, (s, d)) in src
-        .chunks(ss)
-        .zip(dst.chunks_mut(ds))
-        .take(rows)
-        .enumerate()
-    {
-        cancelled(cancel)?;
-        let rest = src.get(y * ss..).unwrap_or_default();
-        let done = simd::h_row(io.tier, d, rest, t, io.shift, &fin);
-        let outs = d.iter_mut().zip(&t.left).zip(t.coef.chunks(t.width));
-        for ((o, &l), c) in outs.skip(done) {
-            let acc = c.iter().zip(s.iter().skip(l)).fold(0i32, |a, (&c, &x)| {
-                a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)))
-            });
-            *o = fin(acc);
+    let work = t.left.len().saturating_mul(t.width);
+    bands((dst, ds), rows, work, ctx, |first, n, dst| {
+        let src = src.get(first.saturating_mul(ss)..).unwrap_or_default();
+        for (y, (s, d)) in src.chunks(ss).zip(dst.chunks_mut(ds)).take(n).enumerate() {
+            cancelled(ctx.cancel)?;
+            let rest = src.get(y * ss..).unwrap_or_default();
+            let done = simd::h_row(io.tier, d, rest, t, io.shift, &fin);
+            let outs = d.iter_mut().zip(&t.left).zip(t.coef.chunks(t.width));
+            for ((o, &l), c) in outs.skip(done) {
+                let acc = c.iter().zip(s.iter().skip(l)).fold(0i32, |a, (&c, &x)| {
+                    a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)))
+                });
+                *o = fin(acc);
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-/// The vertical pass over `cols` columns. Checks `cancel` before every output row. The SIMD
-/// tier does the columns it can; the scalar code does the rest.
-fn v_pass<A: Sealed, B>(
+/// The vertical pass over `cols` columns, in bands of output rows. Checks `cancel` before every
+/// output row. The SIMD tier does the columns it can; the scalar code does the rest.
+fn v_pass<A: Sealed, B: Send>(
     t: &Taps,
     (src, ss): (&[A], usize),
     (dst, ds): (&mut [B], usize),
     cols: usize,
-    io: &Io<impl Fn(A) -> i32, impl Fn(u16) -> B>,
-    cancel: &AtomicBool,
+    io: &Io<impl Fn(A) -> i32 + Sync, impl Fn(u16) -> B + Sync>,
+    ctx: Ctx<'_>,
 ) -> Result<(), Error> {
     let fin = |acc| (io.store)(finish(acc, io.max));
-    for ((d, &l), c) in dst.chunks_mut(ds).zip(&t.left).zip(t.coef.chunks(t.width)) {
-        cancelled(cancel)?;
-        let top = src.get(l.saturating_mul(ss)..).unwrap_or_default();
-        let done = simd::v_row(io.tier, d, cols, (top, ss), c, io.shift, &fin);
-        for (j, o) in d.iter_mut().take(cols).enumerate().skip(done) {
-            let acc = c
-                .iter()
-                .zip(top.iter().skip(j).step_by(ss))
-                .fold(0i32, |a, (&c, &x)| {
-                    a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)))
-                });
-            *o = fin(acc);
+    let work = cols.saturating_mul(t.width);
+    bands((dst, ds), t.left.len(), work, ctx, |first, _, dst| {
+        let left = t.left.get(first..).unwrap_or_default();
+        let coef = t
+            .coef
+            .get(first.saturating_mul(t.width)..)
+            .unwrap_or_default();
+        for ((d, &l), c) in dst.chunks_mut(ds).zip(left).zip(coef.chunks(t.width)) {
+            cancelled(ctx.cancel)?;
+            let top = src.get(l.saturating_mul(ss)..).unwrap_or_default();
+            let done = simd::v_row(io.tier, d, cols, (top, ss), c, io.shift, &fin);
+            for (j, o) in d.iter_mut().take(cols).enumerate().skip(done) {
+                let acc = c
+                    .iter()
+                    .zip(top.iter().skip(j).step_by(ss))
+                    .fold(0i32, |a, (&c, &x)| {
+                        a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)))
+                    });
+                *o = fin(acc);
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Copies a `w x h` plane. Checks `cancel` before every row.
@@ -184,7 +277,7 @@ impl Plane {
         dst: (&mut [S], usize),
         depth: u32,
         tmp: &mut [u16],
-        cancel: &AtomicBool,
+        ctx: Ctx<'_>,
         tier: Tier,
     ) -> Result<(), Error> {
         let max = if depth == 8 { 65535 } else { 1023 };
@@ -214,16 +307,16 @@ impl Plane {
         };
         let (sw, sh, dw, dh) = (self.gx.n_s, self.gy.n_s, self.gx.n_d, self.gy.n_d);
         match (&self.h, &self.v) {
-            (None, None) => copy(src, dst, (sw, sh), cancel),
-            (Some(h), None) => h_pass(h, src, dst, sh, &only, cancel),
-            (None, Some(v)) => v_pass(v, src, dst, sw, &only, cancel),
+            (None, None) => copy(src, dst, (sw, sh), ctx.cancel),
+            (Some(h), None) => h_pass(h, src, dst, sh, &only, ctx),
+            (None, Some(v)) => v_pass(v, src, dst, sw, &only, ctx),
             (Some(h), Some(v)) if self.h_first => {
-                h_pass(h, src, (&mut *tmp, dw), sh, &first, cancel)?;
-                v_pass(v, (&*tmp, dw), dst, dw, &last, cancel)
+                h_pass(h, src, (&mut *tmp, dw), sh, &first, ctx)?;
+                v_pass(v, (&*tmp, dw), dst, dw, &last, ctx)
             }
             (Some(h), Some(v)) => {
-                v_pass(v, src, (&mut *tmp, sw), sw, &first, cancel)?;
-                h_pass(h, (&*tmp, sw), dst, dh, &last, cancel)
+                v_pass(v, src, (&mut *tmp, sw), sw, &first, ctx)?;
+                h_pass(h, (&*tmp, sw), dst, dh, &last, ctx)
             }
         }
     }
@@ -276,8 +369,9 @@ fn check_planes(strides: [usize; 3], lens: [usize; 3], w: usize, h: usize) -> Re
 }
 
 /// A downscaler for one [`Spec`]: the tap tables of every plane and axis, the pass order and the
-/// intermediate plane, built once and reused for every frame. Per frame it allocates nothing (the
-/// first frame of the process reads `YUVSCALE_SIMD` once).
+/// intermediate plane, built once and reused for every frame. Per frame at one thread it
+/// allocates nothing (the first frame of the process reads `YUVSCALE_SIMD` once); more threads
+/// allocate only the tasks handed to the pool (and the shared pool, on its first use).
 #[derive(Debug)]
 pub struct Scaler {
     spec: Spec,
@@ -337,7 +431,9 @@ impl Scaler {
     /// Scales `src` into `dst`. Checks the frames against the spec (sizes, `u8` only at depth 8,
     /// strides, buffer lengths) and the limits (`max_pixels`, and `max_alloc` against what the
     /// scaler keeps) before writing anything; checks `cancel` before every output row of every
-    /// pass. Only the plane samples of `dst` are written, never its row padding.
+    /// pass, on every thread. Each pass splits its output rows into bands on up to
+    /// `limits.max_threads` threads (`docs/threading.md`); the bytes do not depend on it. Only
+    /// the plane samples of `dst` are written, never its row padding.
     ///
     /// # Errors
     ///
@@ -374,6 +470,20 @@ impl Scaler {
             luma, chroma, tmp, ..
         } = self;
         let tier = simd::active();
+        // The cancel test hook counts checks on the calling thread, so an armed call runs there.
+        #[cfg(test)]
+        let threads = if crate::CANCEL_AT.with(std::cell::Cell::get) != 0 {
+            1
+        } else {
+            limits.max_threads
+        };
+        #[cfg(not(test))]
+        let threads = limits.max_threads;
+        let ctx = Ctx {
+            cancel,
+            threads: threads.max(1),
+            pool: &limits.pool,
+        };
         let planes = src.planes.iter().zip(src.strides);
         let targets = dst.planes.iter_mut().zip(dst.strides);
         for (i, ((s, ss), (d, ds))) in planes.zip(targets).enumerate() {
@@ -383,7 +493,7 @@ impl Scaler {
                 (&mut **d, ds),
                 spec.depth,
                 tmp.as_mut_slice(),
-                cancel,
+                ctx,
                 tier,
             )?;
         }
@@ -1172,7 +1282,11 @@ mod tests {
                     (d.as_mut_slice(), ds),
                     sp.depth,
                     tmp.as_mut_slice(),
-                    &off,
+                    Ctx {
+                        cancel: &off,
+                        threads: 1,
+                        pool: &None,
+                    },
                     t,
                 )
                 .unwrap();
@@ -1212,6 +1326,110 @@ mod tests {
                 tier_case(&mut r, &sp, tier, |r| edge(r, 1023), 7u16);
             }
         }
+    }
+
+    /// Scales a random source with `sp` at 1, 0, 2, 3, 4 and 7 threads on one `Scaler`, and at 4
+    /// threads on the caller's `pool`; every run gives the bytes of one thread, padding included,
+    /// and 1 and 0 spawn no task.
+    fn threads_case<S: Sample + PartialEq + std::fmt::Debug>(
+        r: &mut Rng,
+        sp: &Spec,
+        pool: &ThreadPool,
+        mut sample: impl FnMut(&mut Rng) -> S,
+        fill: S,
+    ) {
+        let off = AtomicBool::new(false);
+        let src = Img::new(sp.src.0, sp.src.1, 3, |_, _, _| sample(r));
+        let mut sc = Scaler::new(sp, &Limits::default(), &off).unwrap();
+        let mut out = |threads, pool: Option<&ThreadPool>| {
+            let mut dst = Img::new(sp.dst.0, sp.dst.1, 2, |_, _, _| fill);
+            let l = Limits {
+                max_threads: threads,
+                pool: pool.cloned(),
+                ..Limits::default()
+            };
+            sc.scale(&mut dst.frame_mut(), &src.frame(), &l, &off)
+                .unwrap();
+            dst.p
+        };
+        let spawned = || SPAWNED.with(std::cell::Cell::get);
+        let before = spawned();
+        let want = out(1, None);
+        assert_eq!(out(0, None), want, "0 threads {sp:?}");
+        assert_eq!(spawned(), before, "1 or 0 threads spawned a task");
+        for threads in [2, 3, 4, 7] {
+            assert_eq!(out(threads, None), want, "{threads} threads {sp:?}");
+        }
+        assert_eq!(out(4, Some(pool)), want, "caller pool {sp:?}");
+    }
+
+    /// Every thread count, and a caller's pool, gives the same bytes (bands are 64 multiply-adds
+    /// in tests, so these small frames split into many): random sizes, both filters, random
+    /// siting pairs, `u8` and `u16` at depth 8, `u16` at depth 10. A frame with work hands at
+    /// most `threads - 1` tasks a pass to the pool.
+    #[test]
+    fn thread_counts_give_the_same_bytes() {
+        let mut r = Rng(5150);
+        let pool = ThreadPool::new(2).unwrap();
+        for case in 0..60 {
+            let (sw, sh) = (1 + r.step() as usize % 90, 1 + r.step() as usize % 90);
+            let (dw, dh) = (1 + r.step() as usize % sw, 1 + r.step() as usize % sh);
+            let sp = Spec {
+                chroma: SITINGS[(r.step() % 6) as usize],
+                dst_chroma: SITINGS[(r.step() % 6) as usize],
+                ..spec((sw, sh), (dw, dh), 8, FILTERS[case % 2])
+            };
+            threads_case(&mut r, &sp, &pool, |r| r.step() as u8, 7u8);
+            threads_case(&mut r, &sp, &pool, |r| r.step() as u16, 7u16);
+            let sp = Spec { depth: 10, ..sp };
+            threads_case(&mut r, &sp, &pool, |r| (r.step() % 1100) as u16, 7u16);
+        }
+        let spawned = || SPAWNED.with(std::cell::Cell::get);
+        let src = Img::new(64, 48, 0, |_, x, y| (x * y) as u8);
+        let mut dst = Img::new(40, 30, 0, |_, _, _| 0u8);
+        let l = Limits {
+            max_threads: 4,
+            ..Limits::default()
+        };
+        let before = spawned();
+        scale(
+            &mut dst.frame_mut(),
+            &src.frame(),
+            8,
+            Filter::Lanczos3,
+            ChromaLoc::Left,
+            &l,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let n = spawned() - before;
+        // Two passes on each of three planes.
+        assert!(n > 0 && n <= 3 * 6, "{n} pool tasks");
+    }
+
+    /// A cancel flag set before the threaded scale stops every thread before it writes a row:
+    /// pool tasks start, each returns `Cancelled`, and the target is untouched.
+    #[test]
+    fn cancel_with_threads() {
+        let src = Img::new(64, 48, 0, |_, x, y| (x + y) as u16);
+        let mut dst = Img::new(40, 30, 0, |_, _, _| 7u16);
+        let l = Limits {
+            max_threads: 4,
+            ..Limits::default()
+        };
+        let sp = spec((64, 48), (40, 30), 10, Filter::Lanczos3);
+        let mut sc = Scaler::new(&sp, &l, &AtomicBool::new(false)).unwrap();
+        let spawned = || SPAWNED.with(std::cell::Cell::get);
+        let before = spawned();
+        let r = sc.scale(
+            &mut dst.frame_mut(),
+            &src.frame(),
+            &l,
+            &AtomicBool::new(true),
+        );
+        assert_eq!(r, Err(Error::Cancelled));
+        assert!(spawned() > before, "no pool task started");
+        assert!(dst.p.iter().all(|p| p.iter().all(|&v| v == 7)));
     }
 
     #[test]

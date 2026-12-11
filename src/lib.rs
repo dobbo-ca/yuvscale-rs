@@ -48,6 +48,7 @@ mod error;
 mod limits;
 #[cfg(any(test, feature = "reference"))]
 mod model;
+mod parallel;
 mod scaler;
 mod simd;
 mod sin;
@@ -55,6 +56,7 @@ mod taps;
 
 pub use error::Error;
 pub use limits::Limits;
+pub use parallel::{ThreadPool, shared_pool_started};
 #[cfg(fuzzing)]
 pub use scaler::fuzz_taps;
 #[cfg(feature = "reference")]
@@ -72,7 +74,7 @@ impl Sample for u8 {}
 impl Sample for u16 {}
 
 mod sealed {
-    pub trait Sealed: Copy {
+    pub trait Sealed: Copy + Send + Sync {
         /// The deepest `Spec::depth` the type holds.
         const MAX_DEPTH: u32;
         /// The sample as fed to the first pass: `v << 8` at depth 8 (`min(v, 255) << 8` for
@@ -136,7 +138,8 @@ fn narrow(y: u16) -> u8 {
 /// The resampling filter, with zimg's definition. Both have support 3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Filter {
-    /// `sinc(x) sinc(x / 3)` for `|x| < 3`.
+    /// `sinc(x) sinc(x / 3)` for `|x| < 3`. The default: every Lanczos-3 case passes the gate
+    /// (design.md section 10).
     #[default]
     Lanczos3,
     /// The spline36 piecewise cubic.

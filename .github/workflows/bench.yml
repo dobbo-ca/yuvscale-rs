@@ -1,0 +1,46 @@
+name: bench
+on: { workflow_dispatch: {}, push: { branches: [main] } }
+permissions:
+  contents: read
+# A new run waits for the one before it; it does not cancel it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  # Not a required check (docs/benchmarks.md). yuvscale and zscale run in one container on the
+  # same frames, so the ratio compares the same machine. examples/bench.rs prints the CPU model
+  # from /proc/cpuinfo and the table; the job summary gets both, and the artifact is that text.
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { lfs: false, persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: .github/ci/Dockerfile
+          target: bench
+          load: true
+          push: false
+          tags: yuvscale-bench:local
+          cache-from: type=gha,scope=yuvscale-rs-bench-${{ matrix.runner }}
+          cache-to: type=gha,mode=max,scope=yuvscale-rs-bench-${{ matrix.runner }}
+      # docker run, not a RUN layer: a BuildKit cache hit would skip the timing.
+      - name: Bench
+        # bash -eo pipefail, so a failed bench fails the step through the tee.
+        shell: bash
+        run: |
+          { echo "### ${{ matrix.runner }} ($(uname -m))"; echo
+            docker run --rm yuvscale-bench:local bench 5; echo; } | tee bench.txt
+          cat bench.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bench-${{ matrix.runner }}
+          path: bench.txt
+          retention-days: 30

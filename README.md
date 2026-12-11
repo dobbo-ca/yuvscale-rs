@@ -1,12 +1,14 @@
 # yuvscale-rs
 
-Downscaler for planar Y'CbCr 4:2:0 video frames, 8-bit and 10-bit, in pure Rust. MIT licensed.
+Downscaler for planar Y'CbCr 4:2:0 video frames, 8-bit and 10-bit, in pure Rust; the only dependency
+is `rayon`. MIT licensed.
 
 Status: first release in progress. This version has the two-pass kernel for depth 8 (`u8` or
 `u16` samples) and depth 10 (`u16`), scalar, AVX2 and NEON, every tier bit-exact with scalar,
 both filters, all six chroma sitings and siting conversion, held to ffmpeg's `zscale` by the CI
-gate (odd sizes: luma against zscale on 4:4:4 frames, chroma against the crate's f64 model).
-Threads follow; the plan is in [docs/design.md](docs/design.md) (section 14).
+gate (odd sizes: luma against zscale on 4:4:4 frames, chroma against the crate's f64 model),
+and band threading with the same bytes at every thread count. The plan is in
+[docs/design.md](docs/design.md) (section 14).
 
 - Separable Lanczos-3 or spline36, the definitions of zimg (the library behind ffmpeg's `zscale`).
 - Chroma siting taken from the source (all six H.273 locations) and kept or resampled to another
@@ -22,8 +24,11 @@ First users: a video transcoder and its independent verification gate (`vidcopy-
 
 ## Use
 
-Build a `Scaler` once per size pair and call `scale` per frame (it allocates nothing per frame; the first frame of the process reads `YUVSCALE_SIMD` once),
-or call `yuvscale::scale` once. The crate documentation has an example.
+Build a `Scaler` once per size pair and call `scale` per frame (at one thread it allocates nothing per frame; the first frame of the process reads `YUVSCALE_SIMD` once),
+or call `yuvscale::scale` once. Each pass runs in bands on up to `Limits::max_threads` threads
+(default: the CPU count) on a kept pool: the caller's `Limits::pool`, else a lazy shared one;
+`max_threads: 1` spawns no thread. The output is the same at every count. The crate documentation
+has an example.
 
 | Type | What |
 |---|---|
@@ -31,7 +36,9 @@ or call `yuvscale::scale` once. The crate documentation has an example.
 | `Spec` | source and target luma sizes, depth (8 or 10), `Filter`, source and target `ChromaLoc` (`chroma`, `dst_chroma`) |
 | `ChromaLoc` | the six H.273 sitings; `ChromaLoc::from_h273(code)` |
 | `Scaler` | the taps and the intermediate plane of one `Spec` |
-| `Limits` | `max_pixels`, `max_alloc` ([docs/limits.md](docs/limits.md)) |
+| `Limits` | `max_pixels`, `max_alloc`, `max_threads`, `pool` ([docs/limits.md](docs/limits.md)) |
+| `ThreadPool` | worker threads a caller keeps and passes in `Limits::pool` |
+| `Filter` | `Lanczos3` (the default, picked by the gate) or `Spline36` |
 | `Error` | `Invalid`, `Upscale`, `PixelLimit`, `AllocLimit`, `OutOfMemory`, `Cancelled` |
 
 The SIMD tier (AVX2 on x86_64, NEON on aarch64) is detected once; `yuvscale::tier()` names the
@@ -39,6 +46,11 @@ one in use, and `YUVSCALE_SIMD=scalar` forces scalar ([docs/safety.md](docs/safe
 
 A caller that rounds a long side to an even number must round a tie down: `1281x721` to
 `1280x720` is a downscale, to `1282x720` an upscale, which fails.
+
+## Dependencies
+
+`rayon` `=1.12.0`, pinned exactly: the worker pool for band threading. Nothing else; the gate and
+bench tools are in the CI image only ([docs/dependencies.md](docs/dependencies.md)).
 
 ## Docs
 
@@ -49,5 +61,10 @@ A caller that rounds a long side to an even number must round a tie down: `1281x
 - [docs/safety.md](docs/safety.md): the SIMD tiers, their dispatch, why they equal scalar, and
   every `unsafe`.
 - [docs/fuzzing.md](docs/fuzzing.md): the fuzz targets and the weekly fuzz job.
+- [docs/threading.md](docs/threading.md): bands, threads, and why the bytes do not depend on them.
+- [docs/performance.md](docs/performance.md): how to call and build the crate for speed, and the
+  targets.
+- [docs/benchmarks.md](docs/benchmarks.md): `bench.yml`, yuvscale against zscale, and the numbers.
+- [docs/dependencies.md](docs/dependencies.md): `rayon`, and what the CI image uses.
 
 `NOTICE` holds the fdlibm and musl notices for the port of `sin` in `src/sin.rs`.

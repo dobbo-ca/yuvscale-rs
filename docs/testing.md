@@ -12,7 +12,8 @@ CI (`.github/workflows/ci.yml`) has four jobs, all on GitHub-hosted runners, all
 - `gate`: the scaler gate below, on every PR.
 - `gate-clips`: the gate on real clips, on `main`, by dispatch and weekly.
 
-`fuzz.yml` fuzzes weekly: [fuzzing.md](fuzzing.md).
+`fuzz.yml` fuzzes weekly: [fuzzing.md](fuzzing.md). `bench.yml` times yuvscale against zscale on
+`main` and by dispatch, not as a check: [benchmarks.md](benchmarks.md).
 
 ## Unit tests
 
@@ -35,6 +36,12 @@ CI (`.github/workflows/ci.yml`) has four jobs, all on GitHub-hosted runners, all
 | `limits_at_the_boundary` | `src/scaler.rs` | `max_pixels` and `max_alloc` at the boundary (the need in `AllocLimit::got` passes, one byte less does not), a kept `Scaler` held to each call's limits, refused calls leave the target untouched |
 | `cancel` | `src/scaler.rs` | a pre-set flag returns `Cancelled` with the target untouched; a test hook fails the Nth check, and every check of a call (one per output row of every pass) cancels it |
 | `pass_order` | `src/scaler.rs` | zimg's pass-order rule |
+| `thread_counts_give_the_same_bytes` | `src/scaler.rs` | 1, 0, 2, 3, 4 and 7 threads, and 4 threads on a caller's `ThreadPool`, give the bytes of one thread, padding included: 60 random size pairs up to 90, both filters, random siting pairs, `u8` and `u16` at depth 8, `u16` at depth 10 (test builds use bands of 64 multiply-adds, so small frames split); 1 and 0 threads hand nothing to a pool; a pass hands it at most `threads - 1` tasks |
+| `cancel_with_threads` | `src/scaler.rs` | a `Scaler` built with a clear flag, then `scale` at 4 threads with a set flag: the pass hands bands to the pool, returns `Cancelled`, and the target is untouched |
+| `real_sizes_same_bytes_at_every_thread_count` | `tests/threads.rs` | 2, 3, 4 and 7 threads, and 4 threads on a caller's `ThreadPool`, give the bytes of one thread at the real band size: 1280x720 to 640x360, 1920x1080 to 1280x720 (top to left siting), 721x1281 to 720x1280, depths 8 and 10 |
+| `shared_pool_is_lazy` | `tests/shared_pool.rs` (own test binary) | the shared pool is not built by a tiny frame, by `max_threads: 1` or by a call with a caller's pool, and is built by a 1280x720 call at 4 threads without one |
+| `scaler_allocates_within_reported_need` | `tests/alloc.rs` | a counting global allocator: `Scaler::new` plus `scale` at 1 and 4 threads peaks within the need it reports in `AllocLimit::got` (plus 64 KiB for pool tasks and the harness; a 1280x720 call at 4 threads first starts the shared pool), and a call refused at `max_alloc` 0 allocates under 64 KiB; 1080p, odd, tall and wide shapes |
+| `second_scale_allocates_nothing` | `tests/alloc.rs` | at one thread a second `scale` on the same `Scaler` makes no allocator call |
 | `passes_match_scalar` | `src/simd/mod.rs` | the vertical and horizontal pass of every SIMD tier the host has (the test fails on x86_64 without AVX2 or aarch64 without NEON) give the scalar `i32` sum, bit for bit: widths 1 to 70, 1 to 16 vertical and 1 to 40 horizontal taps, random strides, unaligned starts and tap positions, taps over the whole `i16` range (wrapping included), random, all-0, all-max and mixed-extreme samples, `u8`, `u16` with the depth-8 load (above 255 included) and `u16` as it is; the count each returns is the whole steps that fit, and outputs past it are untouched |
 | `tiers_match_scalar` | `src/scaler.rs` | whole frames through every pass on each SIMD tier and on scalar give the same bytes, padding included: 400 random size pairs 1 to 70 (both, one or no axis changed, either pass order), both filters, random siting pairs, `u8` and `u16` at depth 8 and `u16` at depth 10, with 0, the maximum and out-of-range `u16` mixed in, row padding 0 to 19 |
 | `simd_tier_in_use` | `src/simd/mod.rs` | prints the tier (`--nocapture`); fails when `YUVSCALE_SIMD` asked for a tier that is not in use (`scalar`, `avx2` on x86_64, `avx512`, which has no tier yet), or when no tier runs on a host that has one |
