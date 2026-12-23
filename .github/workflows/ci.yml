@@ -94,7 +94,7 @@ jobs:
       - name: Gate
         run: |
           mkdir -p gate-out
-          docker run --rm -v "$PWD/gate-out:/out" yuvscale-gate:local
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/gate-out:/out" yuvscale-gate:local
       - name: Job summary
         if: always()
         run: if [ -f gate-out/summary.md ]; then cat gate-out/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
@@ -160,7 +160,7 @@ jobs:
       - name: Gate
         run: |
           mkdir -p gate-out
-          docker run --rm -e CLIPS=/clips -v "$PWD/clips:/clips:ro" -v "$PWD/gate-out:/out" yuvscale-gate:local
+          docker run --rm --user "$(id -u):$(id -g)" -e CLIPS=/clips -v "$PWD/clips:/clips:ro" -v "$PWD/gate-out:/out" yuvscale-gate:local
       - name: Job summary
         if: always()
         run: |

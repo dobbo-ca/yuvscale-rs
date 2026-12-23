@@ -86,7 +86,7 @@ RUN ffmpeg -hide_banner -version | head -n 1 && dpkg-query -W 'libzimg*' \
 FROM oracle AS gate
 COPY --from=gate-bin /out/gate /usr/local/bin/gate
 COPY tests/gate/gate.sh /usr/local/bin/gate.sh
-# nosemgrep: dockerfile.security.missing-user.missing-user -- CI-only image, run as root to write the mounted output dir
+USER nobody
 CMD ["bash", "/usr/local/bin/gate.sh"]
 
 # The bench (bench.yml, docs/benchmarks.md): examples/bench.rs, built here, run in the trixie
@@ -105,7 +105,7 @@ RUN apt-get update \
 RUN ffmpeg -hide_banner -version | head -n 1 && dpkg-query -W 'libzimg*' \
     && ffmpeg -hide_banner -filters | grep -w zscale
 COPY --from=bench-bin /out/bench /usr/local/bin/bench
-# nosemgrep: dockerfile.security.missing-user.missing-user -- CI-only image for a timing run
+USER nobody
 CMD ["bench"]
 
 # Fuzzing (fuzz.yml): nightly, cargo-fuzz and the fuzz crate's dependencies (libfuzzer-sys) are

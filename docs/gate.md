@@ -136,8 +136,9 @@ tiers too. `YUVSCALE_SIMD=scalar` in the container's environment would run it on
 
 ```sh
 docker buildx build -f .github/ci/Dockerfile --target gate -t yuvscale-gate --load .
-docker run --rm -v "$PWD/gate-out:/out" yuvscale-gate
+mkdir -p gate-out
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/gate-out:/out" yuvscale-gate
 # Real clips, after
 # FFMPEG="docker run --rm yuvscale-gate ffmpeg" bash tests/gate/fetch-clips.sh tests/gate/clips.toml clips:
-docker run --rm -e CLIPS=/clips -v "$PWD/clips:/clips:ro" -v "$PWD/gate-out:/out" yuvscale-gate
+docker run --rm --user "$(id -u):$(id -g)" -e CLIPS=/clips -v "$PWD/clips:/clips:ro" -v "$PWD/gate-out:/out" yuvscale-gate
 ```
