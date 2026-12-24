@@ -118,34 +118,43 @@ case_run() {
   esac
   local same
   same=$(gate cmp "$dir/ours.yuv" "$dir/oracle.yuv" "$ds" "$depth" "$layout" | awk '{ print $2 "\t" $3 "\t" $4 "\t" $6 "\t" $7 "\t" $8 }')
-  ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/ours.yuv" \
-    -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/oracle.yuv" \
-    -lavfi "psnr=stats_file=$dir/psnr.log" -f null -
-  local psnr
-  psnr=$(awk '
-    function v(k) { return a[k] == "inf" ? 1e9 : a[k] + 0 }
-    { for (i = 1; i <= NF; i++) if (split($i, kv, ":") == 2) a[kv[1]] = kv[2]
-      if (NR == 1 || v("psnr_y") < y) y = v("psnr_y")
-      if (NR == 1 || v("psnr_u") < u) u = v("psnr_u")
-      if (NR == 1 || v("psnr_v") < w) w = v("psnr_v") }
-    function show(x) { return x >= 1e9 ? "inf" : sprintf("%.2f", x) }
-    END { if (NR == 0) { print "none\tnone\tnone"; exit }
-          print show(y) "\t" show(u) "\t" show(w) }' "$dir/psnr.log")
-  local side
-  for side in ours oracle; do
-    ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/$side.yuv" \
-      -vf "zscale=matrixin=$matrix:rangein=$range:chromalin=$cout:filter=spline36,format=gbrp16le" \
-      -pix_fmt rgb48be -start_number 0 "$dir/${side}_%04d.ppm"
-  done
-  local i ssim scores result=pass
-  scores=$(for ((i = 0; i < FRAMES; i++)); do
-    printf -v f '%04d' "$i"
-    ssimulacra2 "$dir/oracle_$f.ppm" "$dir/ours_$f.ppm" || exit 1
-  done) || result=FAIL
-  if [ "$(printf '%s\n' "$scores" | grep -c .)" -ne "$FRAMES" ]; then
-    result=FAIL
+  # ours.yuv equal to oracle.yuv and FRAMES whole frames long: PSNR is inf and SSIMULACRA2 is
+  # 100 by definition, so neither is run.
+  local psnr side i ssim scores result=pass wf=0
+  local w=${ds%x*} h=${ds#*x} samples
+  if [ "$layout" = 420 ]; then samples=$((w * h + 2 * ((w + 1) / 2) * ((h + 1) / 2)))
+  else samples=$((3 * w * h)); fi
+  if cmp -s "$dir/ours.yuv" "$dir/oracle.yuv" &&
+    [ "$(wc -c < "$dir/ours.yuv")" -eq $((samples * (depth > 8 ? 2 : 1) * FRAMES)) ]; then
+    psnr=$'inf\tinf\tinf'
+    ssim=100.00000000
+  else
+    ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/ours.yuv" \
+      -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/oracle.yuv" \
+      -lavfi "psnr=stats_file=$dir/psnr.log" -f null -
+    psnr=$(awk '
+      function v(k) { return a[k] == "inf" ? 1e9 : a[k] + 0 }
+      { for (i = 1; i <= NF; i++) if (split($i, kv, ":") == 2) a[kv[1]] = kv[2]
+        if (NR == 1 || v("psnr_y") < y) y = v("psnr_y")
+        if (NR == 1 || v("psnr_u") < u) u = v("psnr_u")
+        if (NR == 1 || v("psnr_v") < w) w = v("psnr_v") }
+      function show(x) { return x >= 1e9 ? "inf" : sprintf("%.2f", x) }
+      END { if (NR == 0) { print "none\tnone\tnone"; exit }
+            print show(y) "\t" show(u) "\t" show(w) }' "$dir/psnr.log")
+    for side in ours oracle; do
+      ffmpeg -nostdin -v error -f rawvideo -pix_fmt "$pix" -s "$ds" -i "$dir/$side.yuv" \
+        -vf "zscale=matrixin=$matrix:rangein=$range:chromalin=$cout:filter=spline36,format=gbrp16le" \
+        -pix_fmt rgb48be -start_number 0 "$dir/${side}_%04d.ppm"
+    done
+    scores=$(for ((i = 0; i < FRAMES; i++)); do
+      printf -v f '%04d' "$i"
+      ssimulacra2 "$dir/oracle_$f.ppm" "$dir/ours_$f.ppm" || exit 1
+    done) || result=FAIL
+    if [ "$(printf '%s\n' "$scores" | grep -c .)" -ne "$FRAMES" ]; then
+      result=FAIL
+    fi
+    ssim=$(printf '%s\n' "$scores" | sort -g | head -n 1)
   fi
-  ssim=$(printf '%s\n' "$scores" | sort -g | head -n 1)
   if ! awk -v p="$psnr" -v s="$ssim" -v pf="$PSNR_FLOOR" -v sf="$SSIM_FLOOR" 'BEGIN {
       n = split(p, x, "\t"); ok = n == 3 && s != "" && s + 0 >= sf
       for (i = 1; i <= n; i++) if (x[i] != "inf" && !(x[i] + 0 >= pf)) ok = 0
@@ -170,14 +179,16 @@ case_run() {
     result=FAIL
   fi
   # The worst frame: lowest SSIMULACRA2, ties to the lowest plane PSNR.
-  local wf
-  wf=$(printf '%s\n' "$scores" | awk -v pl="$dir/psnr.log" '
-    BEGIN { while ((getline l < pl) > 0) { m = 1e9; n = split(l, f, " ")
-              for (i = 1; i <= n; i++) if (split(f[i], kv, ":") == 2 && kv[1] ~ /^psnr_[yuv]$/) {
-                v = kv[2] == "inf" ? 1e9 : kv[2] + 0; if (v < m) m = v }
-              p[k++] = m } }
-    NF { if (!seen || $1 + 0 < s || ($1 + 0 == s && p[NR - 1] < q)) { seen = 1; s = $1 + 0; q = p[NR - 1]; w = NR - 1 } }
-    END { print w + 0 }')
+  # With no psnr.log the frames are identical and it is frame 0.
+  if [ -f "$dir/psnr.log" ]; then
+    wf=$(printf '%s\n' "$scores" | awk -v pl="$dir/psnr.log" '
+      BEGIN { while ((getline l < pl) > 0) { m = 1e9; n = split(l, f, " ")
+                for (i = 1; i <= n; i++) if (split(f[i], kv, ":") == 2 && kv[1] ~ /^psnr_[yuv]$/) {
+                  v = kv[2] == "inf" ? 1e9 : kv[2] + 0; if (v < m) m = v }
+                p[k++] = m } }
+      NF { if (!seen || $1 + 0 < s || ($1 + 0 == s && p[NR - 1] < q)) { seen = 1; s = $1 + 0; q = p[NR - 1]; w = NR - 1 } }
+      END { print w + 0 }')
+  fi
   if printf '%s\n' "$same" | awk -F'\t' '{ exit !($4 + $5 + $6 > 0) }'; then
     local cx cy cw ch c="$WORK/crops/$name"
     read -r cx cy cw ch < <(gate window "$dir/ours.yuv" "$dir/oracle.yuv" "$ds" "$depth" "$layout" "$wf")

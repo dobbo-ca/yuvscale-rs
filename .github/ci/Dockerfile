@@ -22,15 +22,16 @@ FROM src AS ci
 RUN cargo fmt --check
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && cargo clippy --locked --all-targets --all-features -- -D warnings
-# The tests on each SIMD tier: the detected one (AVX2 on the GitHub runners), YUVSCALE_SIMD=avx2
-# and YUVSCALE_SIMD=scalar. simd_tier_in_use with --nocapture prints the tier each run used, and
-# fails if the asked tier is not the one in use.
+# The tests on each SIMD tier: the detected one (AVX2 on the GitHub runners) and
+# YUVSCALE_SIMD=scalar. With YUVSCALE_SIMD=avx2 only simd_tier_in_use runs again: AVX2 is the best
+# x86_64 tier, so the full run would repeat the detected one (restore it when a tier above AVX2
+# exists). simd_tier_in_use with --nocapture prints the tier each run used, and fails if the asked
+# tier is not the one in use.
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && cargo test --locked \
     && cargo test --locked --lib -- --nocapture simd_tier_in_use
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
-    find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=avx2 cargo test --locked \
-    && YUVSCALE_SIMD=avx2 cargo test --locked --lib -- --nocapture simd_tier_in_use
+    find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=avx2 cargo test --locked --lib -- --nocapture simd_tier_in_use
 RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=scalar cargo test --locked \
     && YUVSCALE_SIMD=scalar cargo test --locked --lib -- --nocapture simd_tier_in_use

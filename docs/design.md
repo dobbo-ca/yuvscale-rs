@@ -546,8 +546,8 @@ can switch the default with one line if it finds spline36 better.
 | Errors | upscale on either axis is `Upscale`; bad stride, short buffer, wrong depth, zero size are `Invalid` |
 | Alloc | a counting global allocator: peak within the reported need; a second `scale` on the same `Scaler` at one thread allocates nothing |
 
-CI runs the tests on the detected tier, with `YUVSCALE_SIMD=avx2` and with `YUVSCALE_SIMD=scalar`
-(x86_64), and NEON and scalar on a native arm64 runner.
+CI runs the tests on the detected tier and with `YUVSCALE_SIMD=scalar` (x86_64; with
+`YUVSCALE_SIMD=avx2` only the tier check runs), and NEON and scalar on a native arm64 runner.
 
 ### Fuzzing (raster-rs `tests/fuzz`, `fuzz.yml`)
 
