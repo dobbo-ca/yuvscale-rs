@@ -430,7 +430,7 @@ ffmpeg -nostdin -v error -f lavfi -i "zoneplate=s=1920x1080" -frames:v 8 \
   The default nominal peak is fine: the fixture only needs HLG-like statistics. The oracle never sees
   tags (it reads raw frames), so HLG differs only in its sample statistics, which is the point: the
   scaler must not care.
-- Real clips (on `main`, by dispatch and weekly; fetched in CI only, cached by `actions/cache`
+- Real clips (by dispatch and weekly; fetched in CI only, cached by `actions/cache`
   keyed on `tests/gate/clips.toml`, which lists URL, SHA-256 and licence per file):
 
 | Candidate | Licence | Use |
@@ -574,7 +574,7 @@ Basis: 1080p to 720p is about 35 million multiply-adds for all three planes. At 
 1080p frame should be under 3 ms. Against zscale at `-filter_threads 1` on the same runner, aim for
 at most 1.5 times its time.
 
-`bench.yml` (as raster-rs): on push to `main` and by dispatch, not a required check. It prints the
+`bench.yml` (as raster-rs): by dispatch, not a required check. It prints the
 runner's CPU model line, then ms per frame for yuvscale at 1 thread and 4 threads, the AVX2 tier at
 1 thread (`YUVSCALE_SIMD=avx2`), and zscale with `-filter_threads 1` on the same frames, each
 the fastest of 5 interleaved rounds. The table goes to the job summary.

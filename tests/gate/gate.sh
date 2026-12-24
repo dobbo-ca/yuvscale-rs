@@ -13,7 +13,7 @@ export WORK=${WORK:-/tmp/gate}
 export FRAMES=8
 export PSNR_FLOOR=50
 export SSIM_FLOOR=90
-# Set: the real-clip run (ci.yml gate-clips), from the clips listed in $CLIPS/ready.tsv.
+# Set: the real-clip run (gate-clips.yml), from the clips listed in $CLIPS/ready.tsv.
 CLIPS=${CLIPS:-}
 JOBS=${JOBS:-$(nproc)}
 mkdir -p "$OUT" "$WORK/res" "$WORK/crops"

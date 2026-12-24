@@ -1,19 +1,21 @@
 # Testing
 
-CI (`.github/workflows/ci.yml`) has four jobs, all on GitHub-hosted runners, all built from
+A `/ci` comment on a PR starts CI (`.github/workflows/pr.yml`): the jobs of `ci.yml` and a Semgrep
+scan, reported as the `ci` status on the PR head. Docs-only changes skip `ci.yml`, and a fork PR
+needs `/ci <head sha>`. All jobs run on GitHub-hosted runners and, except Semgrep, are built from
 `.github/ci/Dockerfile`:
 
 - `test` (`ubuntu-24.04`): `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D
   warnings`, then `cargo test` on the detected SIMD tier (AVX2) and with `YUVSCALE_SIMD=scalar`.
   After each, and once with `YUVSCALE_SIMD=avx2` (that run alone: AVX2 is the best x86_64 tier),
   `simd_tier_in_use` runs with `--nocapture`, so the log shows the tier each run used.
-- `arm64` (`ubuntu-24.04-arm`, every PR): clippy as above (the NEON module is compiled only on
+- `arm64` (`ubuntu-24.04-arm`, every `/ci`): clippy as above (the NEON module is compiled only on
   aarch64), then `cargo test` on NEON and with `YUVSCALE_SIMD=scalar`. No fmt check; `test` has it.
-- `gate`: the scaler gate below, on every PR.
-- `gate-clips`: the gate on real clips, on `main`, by dispatch and weekly.
+- `gate`: the scaler gate below, on every `/ci`.
+- `gate-clips`: the gate on real clips (`gate-clips.yml`), by dispatch and weekly.
 
-`fuzz.yml` fuzzes weekly: [fuzzing.md](fuzzing.md). `bench.yml` times yuvscale against zscale on
-`main` and by dispatch, not as a check: [benchmarks.md](benchmarks.md).
+`fuzz.yml` fuzzes weekly: [fuzzing.md](fuzzing.md). `bench.yml` times yuvscale against zscale by
+dispatch, not as a check: [benchmarks.md](benchmarks.md).
 
 ## Unit tests
 

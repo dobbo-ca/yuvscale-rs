@@ -39,7 +39,7 @@ note() { echo "- $*" | tee -a "$dir/report.md"; }
 enabled() { awk -F'\t' -v c="$1" '$1 == c && $2 == "true" { ok = 1 } END { exit !ok }' "$dir/clips.tsv"; }
 # fetch URL OUT STREAM SEEK: downloads URL, or with STREAM true reads it over HTTP with ffmpeg
 # and writes only the gate's 8 frames from SEEK seconds in, as 8-bit 4:2:0 y4m. FFMPEG is the
-# ffmpeg command (ci.yml runs the oracle image's, so the bytes match the pinned hash).
+# ffmpeg command (gate-clips.yml runs the oracle image's, so the bytes match the pinned hash).
 fetch() {
   if [ "$3" != true ]; then
     curl -fsSL --retry 3 -o "$2" "$1"
