@@ -4,9 +4,9 @@ CI (`.github/workflows/ci.yml`) has four jobs, all on GitHub-hosted runners, all
 `.github/ci/Dockerfile`:
 
 - `test` (`ubuntu-24.04`): `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D
-  warnings`, then `cargo test` three times: on the detected SIMD tier (AVX2), with
-  `YUVSCALE_SIMD=avx2` and with `YUVSCALE_SIMD=scalar`. After each, `simd_tier_in_use` runs with
-  `--nocapture`, so the log shows the tier each run used.
+  warnings`, then `cargo test` on the detected SIMD tier (AVX2) and with `YUVSCALE_SIMD=scalar`.
+  After each, and once with `YUVSCALE_SIMD=avx2` (that run alone: AVX2 is the best x86_64 tier),
+  `simd_tier_in_use` runs with `--nocapture`, so the log shows the tier each run used.
 - `arm64` (`ubuntu-24.04-arm`, every PR): clippy as above (the NEON module is compiled only on
   aarch64), then `cargo test` on NEON and with `YUVSCALE_SIMD=scalar`. No fmt check; `test` has it.
 - `gate`: the scaler gate below, on every PR.

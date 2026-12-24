@@ -21,3 +21,7 @@ reference = []
 [[example]]
 name = "gate"
 required-features = ["reference"]
+
+# Tests run optimized; overflow checks and debug assertions stay on.
+[profile.test]
+opt-level = 2

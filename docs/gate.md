@@ -28,6 +28,9 @@ against itself with `ssimulacra2`; it must give 100.
 | Full range (`rangein=full:range=full`) | byte-equal to zscale |
 | Upscale request | `gate` must fail with yuvscale's `Upscale` error |
 
+When ours and the oracle are byte-equal and hold all 8 frames, the gate records `inf` and 100
+without running `psnr` or `ssimulacra2`: identical frames score exactly that.
+
 Reported, not a floor: the share of identical samples and the largest difference per plane
 (`gate cmp`). Any miss, a missing case or a failed command fails the job. The summary also gives
 the default filter by the rule of design.md section 10 (Lanczos-3 if all its cases pass).
