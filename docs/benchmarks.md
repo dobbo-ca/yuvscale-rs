@@ -1,7 +1,7 @@
 # Benchmark
 
-`bench.yml` times yuvscale against ffmpeg's `zscale` on the same frames. It runs on every push
-to `main` and by dispatch (`gh workflow run bench.yml`, or "Run workflow" on the Actions tab), and
+`bench.yml` times yuvscale against ffmpeg's `zscale` on the same frames. It runs by dispatch
+only (`gh workflow run bench.yml`, or "Run workflow" on the Actions tab), and
 is not a required check. Two jobs, one per GitHub-hosted runner: `ubuntu-24.04` (x86_64) and
 `ubuntu-24.04-arm` (aarch64).
 

@@ -4,15 +4,15 @@ yuvscale's output is held to an outside implementation, ffmpeg's `zscale` filter
 frame by frame, with the same filter and the same source and target chroma sitings. The design
 is in [design.md](design.md), section 10; this page says what runs and how to read it.
 
-Two CI jobs (`.github/workflows/ci.yml`), both on GitHub-hosted `ubuntu-24.04` runners, both
+Two CI jobs (`gate` in `.github/workflows/ci.yml`, `gate-clips` in `gate-clips.yml`), both on GitHub-hosted `ubuntu-24.04` runners, both
 running `tests/gate/gate.sh` in the `gate` image of `.github/ci/Dockerfile` (`FROM debian:trixie`:
 ffmpeg 7.1, zscale with zimg 3.0.5, `ssimulacra2` built from libjxl v0.11.1, and the
 `examples/gate` binary built with the `reference` feature):
 
 | Job | When | Fixtures |
 |---|---|---|
-| `gate` | every PR, `main`, dispatch | synthetic, made by ffmpeg in the job |
-| `gate-clips` | `main`, dispatch, weekly (Monday 04:17 UTC) | the real clips of `tests/gate/clips.toml` |
+| `gate` | `/ci` on a PR, dispatch of `ci` | synthetic, made by ffmpeg in the job |
+| `gate-clips` | dispatch, weekly (Monday 04:17 UTC) | the real clips of `tests/gate/clips.toml` |
 
 The log and the summary print the ffmpeg and zimg versions. The gate first scores one frame
 against itself with `ssimulacra2`; it must give 100.
