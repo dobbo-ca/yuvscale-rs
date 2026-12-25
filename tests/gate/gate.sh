@@ -6,6 +6,10 @@
 # frame to PSNR >= 50 dB per plane and SSIMULACRA2 >= 90. Writes $OUT/summary.md and
 # $OUT/cases.tsv (text), the worst-5 crops under $OUT/worst (PNG), and exits non-zero on any
 # miss.
+#
+# The synthetic cases can be split (ci.yml): SHARD=i/N runs every Nth group (source size and
+# variant), starting at group i. MERGE=DIR runs no case: it reads DIR/gate-shard-*, fails unless
+# their cases are each case of the whole list exactly once, and writes the report of all of them.
 set -euo pipefail
 
 export OUT=${OUT:-/out}
@@ -15,29 +19,38 @@ export PSNR_FLOOR=50
 export SSIM_FLOOR=90
 # Set: the real-clip run (gate-clips.yml), from the clips listed in $CLIPS/ready.tsv.
 CLIPS=${CLIPS:-}
+SHARD=${SHARD:-1/1}
+MERGE=${MERGE:-}
+# 1: the group being listed runs here.
+mine=1
 JOBS=${JOBS:-$(nproc)}
 mkdir -p "$OUT" "$WORK/res" "$WORK/crops"
 status=0
 
-{
-  if [ -n "$CLIPS" ]; then echo "## Scaler gate: real clips"; else echo "## Scaler gate"; fi
-  echo
-  echo '```'
-  ffmpeg -hide_banner -version | head -n 1
-  dpkg-query -W 'libzimg*' 2>/dev/null || echo "zimg package not found"
-  echo "ssimulacra2 from libjxl ${SSIMULACRA2_TAG:-unknown}"
-  echo '```'
-  echo
-} | tee "$OUT/summary.md"
-
-# ssimulacra2 must give an image 100 against itself.
-ffmpeg -nostdin -v error -f lavfi -i "testsrc2=s=256x144" -frames:v 1 -update 1 -pix_fmt rgb48be "$WORK/self.ppm"
-self=$(ssimulacra2 "$WORK/self.ppm" "$WORK/self.ppm")
-if awk -v s="$self" 'BEGIN { exit !(s > 99.999) }'; then
-  echo "ssimulacra2 self-check: $self" | tee -a "$OUT/summary.md"
+if [ -n "$MERGE" ]; then
+  # The versions and the ssimulacra2 self-check, as a shard printed them.
+  sed '/^ssimulacra2 self-check/q' "$MERGE"/gate-shard-1/summary.md | tee "$OUT/summary.md"
 else
-  echo "ssimulacra2 self-check failed: $self, not 100" | tee -a "$OUT/summary.md"
-  exit 1
+  {
+    if [ -n "$CLIPS" ]; then echo "## Scaler gate: real clips"; else echo "## Scaler gate"; fi
+    echo
+    echo '```'
+    ffmpeg -hide_banner -version | head -n 1
+    dpkg-query -W 'libzimg*' 2>/dev/null || echo "zimg package not found"
+    echo "ssimulacra2 from libjxl ${SSIMULACRA2_TAG:-unknown}"
+    echo '```'
+    echo
+  } | tee "$OUT/summary.md"
+
+  # ssimulacra2 must give an image 100 against itself.
+  ffmpeg -nostdin -v error -f lavfi -i "testsrc2=s=256x144" -frames:v 1 -update 1 -pix_fmt rgb48be "$WORK/self.ppm"
+  self=$(ssimulacra2 "$WORK/self.ppm" "$WORK/self.ppm")
+  if awk -v s="$self" 'BEGIN { exit !(s > 99.999) }'; then
+    echo "ssimulacra2 self-check: $self" | tee -a "$OUT/summary.md"
+  else
+    echo "ssimulacra2 self-check failed: $self, not 100" | tee -a "$OUT/summary.md"
+    exit 1
+  fi
 fi
 
 # gen SOURCE WxH VARIANT OUT: $FRAMES moving frames of a synthetic source, as 8-bit SDR (sdr8,
@@ -213,18 +226,22 @@ expected=0
 add() {
   local filter
   for filter in lanczos spline36; do
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s>%s\t%s\n' "$8" "$4" "$5" "$2" "$3" "$filter" "$6" "$7" "$9" >> "$WORK/all.tsv"
+    if [ "$mine" -eq 0 ]; then continue; fi
     echo "$1 $2 $3 $4 $5 $filter $6 $7 $8 $9" >> "$WORK/cases.txt"
     expected=$((expected + 1))
   done
 }
 # Runs the cases in cases.txt, then drops the fixtures.
 run_group() {
+  [ -s "$WORK/cases.txt" ] || return 0
   echo "$1: $(wc -l < "$WORK/cases.txt") cases"
   xargs -P "$JOBS" -L 1 bash -euo pipefail -c 'case_run "$@"' _ < "$WORK/cases.txt" || status=1
   rm -f "$WORK"/fx-*.yuv
   : > "$WORK/cases.txt"
 }
 : > "$WORK/cases.txt"
+: > "$WORK/all.tsv"
 
 if [ -z "$CLIPS" ]; then
   SOURCES="zoneplate testsrc2 mandelbrot noise gradients checker"
@@ -238,11 +255,15 @@ if [ -z "$CLIPS" ]; then
     [1919x1079]="1918x1078"
     [721x1281]="720x1280"
   )
+  group=0
   for ss in 1280x720 1920x1080 3840x2160 1080x1920 1922x1082 1281x721 1919x1079 721x1281; do
     for variant in sdr8 sdr10 hlg; do
+      mine=$((group % ${SHARD#*/} == ${SHARD%/*} - 1))
+      if [ -n "$MERGE" ]; then mine=0; fi
+      group=$((group + 1))
       for source in $SOURCES; do
         fx="$WORK/fx-$variant-$source-$ss.yuv"
-        gen "$source" "$ss" "$variant" "$fx"
+        if [ "$mine" -eq 1 ]; then gen "$source" "$ss" "$variant" "$fx"; fi
         for ds in ${TARGETS[$ss]}; do
           case $ss in
             1281x721 | 1919x1079 | 721x1281)
@@ -276,15 +297,25 @@ if [ -z "$CLIPS" ]; then
     done
   done
 
-  # An upscale request must fail with yuvscale's Upscale error.
-  if gate scale /dev/null "$WORK/up.yuv" 640x360 1280x720 8 lanczos left left 2> "$WORK/up.err"; then
-    upscale="FAIL: an upscale was accepted"
-    status=1
-  elif grep -q 'upscale' "$WORK/up.err"; then
-    upscale="pass: $(cat "$WORK/up.err")"
+  if [ -n "$MERGE" ]; then
+    for dir in "$MERGE"/gate-shard-*; do
+      cp "$dir/cases.tsv" "$WORK/res/${dir##*-}.tsv"
+      if [ -d "$dir/worst" ]; then cp -r "$dir/worst/." "$WORK/crops/"; fi
+    done
+    expected=$(wc -l < "$WORK/all.tsv")
+    upscale=$(sed -n 's/^- Upscale request: //p' "$MERGE"/gate-shard-*/summary.md | sort -u)
+    case $upscale in pass:*) ;; *) status=1 ;; esac
   else
-    upscale="FAIL: $(cat "$WORK/up.err")"
-    status=1
+    # An upscale request must fail with yuvscale's Upscale error.
+    if gate scale /dev/null "$WORK/up.yuv" 640x360 1280x720 8 lanczos left left 2> "$WORK/up.err"; then
+      upscale="FAIL: an upscale was accepted"
+      status=1
+    elif grep -q 'upscale' "$WORK/up.err"; then
+      upscale="pass: $(cat "$WORK/up.err")"
+    else
+      upscale="FAIL: $(cat "$WORK/up.err")"
+      status=1
+    fi
   fi
 else
   # Real clips: ready.tsv (tests/gate/fetch-clips.sh) lists the fetched, hash- and
@@ -316,6 +347,8 @@ fi
 # 8 range, 9-11 PSNR Y Cb Cr, 12 SSIMULACRA2, 13-15 identical % Y Cb Cr, 16-18 largest
 # difference Y Cb Cr, 19 result, 20 worst frame.
 cat "$WORK"/res/*.tsv 2>/dev/null | sort > "$OUT/cases.tsv" || true
+# A case that no shard ran, or that ran twice, is shown here (columns 1-8 name a case).
+if [ -n "$MERGE" ] && ! diff <(sort "$WORK/all.tsv") <(cut -f 1-8 "$OUT/cases.tsv" | sort); then status=1; fi
 total=$(wc -l < "$OUT/cases.tsv")
 misses=$(awk -F'\t' '$19 != "pass"' "$OUT/cases.tsv" | wc -l)
 if [ "$total" -ne "$expected" ] || [ "$misses" -ne 0 ] || [ "$expected" -eq 0 ]; then status=1; fi

@@ -62,10 +62,15 @@ jobs:
 
   # The scaler gate (docs/gate.md): yuvscale against zscale (and the f64 model for odd chroma) on
   # synthetic fixtures, PSNR and SSIMULACRA2 floors per frame. Uploads the text reports and the
-  # worst-5 crops (PNG).
+  # worst-5 crops (PNG). Three shards, each a third of the cases (gate.sh, SHARD); gate-report
+  # merges them.
   gate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ inputs.ref }}", lfs: false, persist-credentials: false }
@@ -84,12 +89,43 @@ jobs:
           push: false
           tags: yuvscale-gate:local
           cache-from: type=gha,scope=yuvscale-rs-gate
-          cache-to: ${{ github.event_name == 'workflow_dispatch' && 'type=gha,mode=max,scope=yuvscale-rs-gate' || '' }}
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && matrix.shard == 1 && 'type=gha,mode=max,scope=yuvscale-rs-gate' || '' }}
       # docker run, not a RUN layer: a BuildKit cache hit would skip the gate.
       - name: Gate
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: |
           mkdir -p gate-out
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/gate-out:/out" yuvscale-gate:local
+          docker run --rm --user "$(id -u):$(id -g)" -e SHARD -v "$PWD/gate-out:/out" yuvscale-gate:local
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gate-shard-${{ matrix.shard }}
+          path: gate-out
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
+
+  # The gate's verdict and report over all shards. Fails if a shard failed, or if a case of the
+  # list was run by no shard or by two.
+  gate-report:
+    needs: gate
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ inputs.ref }}", lfs: false, persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gate-shard-*
+          path: gate-shards
+      - name: Merge the shards
+        env:
+          SHARDS: ${{ needs.gate.result }}
+        run: |
+          MERGE=gate-shards OUT=gate-out WORK="$RUNNER_TEMP/gate" bash tests/gate/gate.sh
+          [ "$SHARDS" = success ]
       - name: Job summary
         if: always()
         run: if [ -f gate-out/summary.md ]; then cat gate-out/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
@@ -102,6 +138,7 @@ jobs:
             gate-out/cases.tsv
           retention-days: 14
           if-no-files-found: ignore
+          overwrite: true
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -109,3 +146,4 @@ jobs:
           path: gate-out/worst
           retention-days: 14
           if-no-files-found: ignore
+          overwrite: true
