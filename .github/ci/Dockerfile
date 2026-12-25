@@ -2,7 +2,10 @@
 # same steps. The crate's one dependency (rayon) is fetched in the toolchain stage, from the manifest
 # and lockfile with stub sources, before the source is copied; every later stage builds offline
 # from that layer. The fuzz stages (below) also fetch nightly, cargo-fuzz and libfuzzer-sys.
-FROM rust:1.99.1-bookworm AS toolchain
+# There is no official rust:1.101.0 image yet, so rustup installs the toolchain.
+FROM rust:1.100.1-bookworm AS toolchain
+ENV RUSTUP_TOOLCHAIN=1.101.0
+RUN rustup toolchain install 1.101.0 --profile minimal -c rustfmt,clippy
 RUN rustup component add rustfmt clippy
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
