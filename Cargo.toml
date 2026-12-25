@@ -9,12 +9,14 @@ publish = false
 
 [dependencies]
 # Worker pool: the caller's or the crate's lazy shared one. See the README (Dependencies).
-rayon = "=1.12.0"
+rayon = { version = "=1.12.0", optional = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [features]
+# Band threading on a worker pool. Without it every call runs on the calling thread, same bytes.
+default = ["rayon"]
 # `yuvscale::reference`, the f64 model, for the gate's odd-size chroma leg. Not a stable API.
 reference = []
 

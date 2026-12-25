@@ -147,18 +147,9 @@ fn bands<B: Send>(
     };
     let work = &work;
     let mut res: Vec<Result<(), Error>> = vec![Ok(()); threads];
-    pool.0.in_place_scope(|s| {
-        let mut outs = res.iter_mut();
-        let mine = outs.next();
-        for out in outs {
-            s.spawn(move |_| *out = work());
-        }
-        #[cfg(test)]
-        SPAWNED.with(|c| c.set(c.get() + threads - 1));
-        if let Some(out) = mine {
-            *out = work();
-        }
-    });
+    pool.run(&mut res, work);
+    #[cfg(test)]
+    SPAWNED.with(|c| c.set(c.get() + threads - 1));
     res.into_iter().collect()
 }
 
@@ -1404,7 +1395,10 @@ mod tests {
         .unwrap();
         let n = spawned() - before;
         // Two passes on each of three planes.
-        assert!(n > 0 && n <= 3 * 6, "{n} pool tasks");
+        // Without the `rayon` feature no call has a pool.
+        if cfg!(feature = "rayon") {
+            assert!(n > 0 && n <= 3 * 6, "{n} pool tasks");
+        }
     }
 
     /// A cancel flag set before the threaded scale stops every thread before it writes a row:
@@ -1428,7 +1422,11 @@ mod tests {
             &AtomicBool::new(true),
         );
         assert_eq!(r, Err(Error::Cancelled));
-        assert!(spawned() > before, "no pool task started");
+        assert_eq!(
+            spawned() > before,
+            cfg!(feature = "rayon"),
+            "pool task"
+        );
         assert!(dst.p.iter().all(|p| p.iter().all(|&v| v == 7)));
     }
 

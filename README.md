@@ -49,8 +49,10 @@ A caller that rounds a long side to an even number must round a tie down: `1281x
 
 ## Dependencies
 
-`rayon` `=1.12.0`, pinned exactly: the worker pool for band threading. Nothing else; the gate and
-bench tools are in the CI image only ([docs/dependencies.md](docs/dependencies.md)).
+`rayon` `=1.12.0`, pinned exactly: the worker pool for band threading. It is optional, behind the
+default-on `rayon` feature; with `default-features = false` every call runs on the calling thread
+and the output bytes are the same. Nothing else; the gate and bench tools are in the CI image only
+([docs/dependencies.md](docs/dependencies.md)).
 
 ## Docs
 

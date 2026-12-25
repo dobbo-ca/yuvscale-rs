@@ -20,6 +20,14 @@ fn planes((w, h): (usize, usize), seed: u32) -> [Vec<u16>; 3] {
     [p(w * h), p(c), p(c)]
 }
 
+/// FNV-1a of the samples of `p`: CI compares the printed digests of the builds with and without
+/// the `rayon` feature.
+fn digest(p: &[Vec<u16>; 3]) -> u64 {
+    p.iter().flatten().fold(0xcbf2_9ce4_8422_2325, |h, &v| {
+        (h ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 #[test]
 fn real_sizes_same_bytes_at_every_thread_count() {
     let off = AtomicBool::new(false);
@@ -71,6 +79,7 @@ fn real_sizes_same_bytes_at_every_thread_count() {
                 d
             };
             let want = out(1, None);
+            println!("digest={:016x}", digest(&want));
             for threads in [2, 3, 4, 7] {
                 assert!(
                     out(threads, None) == want,
