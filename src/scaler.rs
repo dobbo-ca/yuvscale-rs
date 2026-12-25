@@ -1422,11 +1422,7 @@ mod tests {
             &AtomicBool::new(true),
         );
         assert_eq!(r, Err(Error::Cancelled));
-        assert_eq!(
-            spawned() > before,
-            cfg!(feature = "rayon"),
-            "pool task"
-        );
+        assert_eq!(spawned() > before, cfg!(feature = "rayon"), "pool task");
         assert!(dst.p.iter().all(|p| p.iter().all(|&v| v == 7)));
     }
 
