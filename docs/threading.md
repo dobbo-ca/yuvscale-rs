@@ -24,6 +24,9 @@ pass wrote, and the other way round.
   threads see it at their next row, and the call returns `Error::Cancelled`. Errors are merged:
   the call returns the calling thread's error, else the first task's.
 
+Without the `rayon` feature (on by default) there is no pool: every pass runs on the calling
+thread, and `ThreadPool::threads` is 0.
+
 ## Same bytes at every thread count
 
 Every output sample is a function of the source, the taps of its row and its column only: the

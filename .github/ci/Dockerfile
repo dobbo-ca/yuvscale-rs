@@ -36,6 +36,16 @@ RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=scalar cargo test --locked \
     && YUVSCALE_SIMD=scalar cargo test --locked --lib -- --nocapture simd_tier_in_use
 
+# Without the `rayon` feature (one thread): clippy, the tests, and the same output bytes. The
+# digests that tests/threads.rs prints must equal those of the default build.
+RUN --mount=type=cache,id=yuvscale-target,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + \
+    && cargo clippy --locked --all-targets --no-default-features --features reference -- -D warnings \
+    && cargo test --locked --no-default-features \
+    && cargo test --locked --test threads -- --nocapture | grep -o 'digest=[0-9a-f]*' > /tmp/rayon \
+    && cargo test --locked --no-default-features --test threads -- --nocapture | grep -o 'digest=[0-9a-f]*' > /tmp/no-rayon \
+    && test -s /tmp/rayon && diff /tmp/rayon /tmp/no-rayon
+
 # The arm64 job (ci.yml) builds this stage on a native arm64 runner: clippy (the NEON module is
 # compiled only there), then the tests on NEON and with YUVSCALE_SIMD=scalar. No fmt: the `test`
 # job checks it, and it does not depend on the target.
@@ -48,6 +58,16 @@ RUN --mount=type=cache,id=yuvscale-target-arm64,sharing=locked,target=/src/targe
 RUN --mount=type=cache,id=yuvscale-target-arm64,sharing=locked,target=/src/target \
     find src examples tests -type f -exec touch {} + && YUVSCALE_SIMD=scalar cargo test --locked \
     && YUVSCALE_SIMD=scalar cargo test --locked --lib -- --nocapture simd_tier_in_use
+
+# Without the `rayon` feature (one thread): clippy, the tests, and the same output bytes. The
+# digests that tests/threads.rs prints must equal those of the default build.
+RUN --mount=type=cache,id=yuvscale-target-arm64,sharing=locked,target=/src/target \
+    find src examples tests -type f -exec touch {} + \
+    && cargo clippy --locked --all-targets --no-default-features --features reference -- -D warnings \
+    && cargo test --locked --no-default-features \
+    && cargo test --locked --test threads -- --nocapture | grep -o 'digest=[0-9a-f]*' > /tmp/rayon \
+    && cargo test --locked --no-default-features --test threads -- --nocapture | grep -o 'digest=[0-9a-f]*' > /tmp/no-rayon \
+    && test -s /tmp/rayon && diff /tmp/rayon /tmp/no-rayon
 
 # The gate's binary (examples/gate.rs), built here and run in the trixie `gate` stage: a bookworm
 # binary runs on trixie's newer glibc.

@@ -1,6 +1,7 @@
 //! The crate's shared pool is lazy: it is built only by a call with `max_threads` above 1, no pool
 //! of its own and work for a second thread. This is its own test binary with one test, so no
 //! other test has built the pool first.
+#![cfg(feature = "rayon")]
 use std::sync::atomic::AtomicBool;
 use yuvscale::{
     ChromaLoc, Filter, Frame420, Frame420Mut, Limits, ThreadPool, scale, shared_pool_started,
