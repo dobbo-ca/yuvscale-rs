@@ -17,22 +17,26 @@ pub(super) fn detect() -> Option<Token> {
     std::arch::is_aarch64_feature_detected!("neon").then_some(Token(()))
 }
 
+#[inline]
 fn ldb(s: &[u8; 8]) -> uint8x8_t {
     // SAFETY: the array type proves `s` is 8 bytes. NEON is baseline on aarch64, so calling the
     // intrinsic without `target_feature` is sound.
     unsafe { vld1_u8(s.as_ptr()) }
 }
 
+#[inline]
 fn ldw(s: &[u16; 8]) -> uint16x8_t {
     // SAFETY: the array type proves `s` is 16 bytes. NEON is baseline on aarch64.
     unsafe { vld1q_u16(s.as_ptr()) }
 }
 
+#[inline]
 fn ldc(s: &[i16; 8]) -> int16x8_t {
     // SAFETY: the array type proves `s` is 16 bytes. NEON is baseline on aarch64.
     unsafe { vld1q_s16(s.as_ptr()) }
 }
 
+#[inline]
 fn st(d: &mut [i32; 4], v: int32x4_t) {
     // SAFETY: the array type proves `d` is 16 bytes. NEON is baseline on aarch64.
     unsafe { vst1q_s32(d.as_mut_ptr(), v) }

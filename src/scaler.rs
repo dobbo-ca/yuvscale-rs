@@ -74,6 +74,9 @@ struct Io<L, W> {
 }
 
 /// `((acc + 8192) >> 14) + 32768`, clamped to `[0, max]`.
+// `#[inline]` here and on the SIMD helpers: the passes are built in the caller's crate, and
+// without LTO these small fns are otherwise real calls, once per output sample.
+#[inline]
 fn finish(acc: i32, max: i32) -> u16 {
     ((acc.wrapping_add(8192) >> 14) + 32768).clamp(0, max) as u16
 }

@@ -17,24 +17,28 @@ pub(super) fn detect() -> Option<Token> {
     is_x86_feature_detected!("avx2").then_some(Token(()))
 }
 
+#[inline]
 fn ld128(s: &[u8; 16]) -> __m128i {
     // SAFETY: the array type proves `s` is 16 bytes; the load is unaligned. SSE2 is baseline on
     // x86_64, so calling the intrinsic without `target_feature` is sound.
     unsafe { _mm_loadu_si128(s.as_ptr().cast()) }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
 fn ldw(s: &[u16; 16]) -> __m256i {
     // SAFETY: the array type proves `s` is 32 bytes; the load is unaligned.
     unsafe { _mm256_loadu_si256(s.as_ptr().cast()) }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
 fn ldc(s: &[i16; 16]) -> __m256i {
     // SAFETY: the array type proves `s` is 32 bytes; the load is unaligned.
     unsafe { _mm256_loadu_si256(s.as_ptr().cast()) }
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
 fn st(d: &mut [i32; 8], v: __m256i) {
     // SAFETY: the array type proves `d` is 32 bytes; the store is unaligned.
@@ -56,6 +60,7 @@ fn load<A: Sealed>(x: &[A; 16], shift: bool) -> __m256i {
 }
 
 /// The wrapping sum of the 8 `i32` lanes.
+#[inline]
 #[target_feature(enable = "avx2")]
 fn hsum(v: __m256i) -> i32 {
     let s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
