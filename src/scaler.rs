@@ -208,7 +208,27 @@ fn v_pass<A: Sealed, B: Send>(
             cancelled(ctx.cancel)?;
             let top = src.get(l.saturating_mul(ss)..).unwrap_or_default();
             let done = simd::v_row(io.tier, d, cols, (top, ss), c, io.shift, &fin);
-            for (j, o) in d.iter_mut().take(cols).enumerate().skip(done) {
+            // The columns left, 16 at a time, one source row per tap, so the loop vectorizes. The
+            // sums wrap, so the order of their terms does not matter.
+            let end = cols.min(d.len());
+            let (blocks, tail) = d
+                .get_mut(done..end)
+                .unwrap_or_default()
+                .as_chunks_mut::<16>();
+            let mut j = done;
+            for block in blocks {
+                let mut acc = [0i32; 16];
+                for (&c, row) in c.iter().zip(top.get(j..).unwrap_or_default().chunks(ss)) {
+                    for (a, &x) in acc.iter_mut().zip(row) {
+                        *a = a.wrapping_add(i32::from(c).wrapping_mul((io.load)(x)));
+                    }
+                }
+                for (o, a) in block.iter_mut().zip(acc) {
+                    *o = fin(a);
+                }
+                j += 16;
+            }
+            for (j, o) in (j..).zip(tail) {
                 let acc = c
                     .iter()
                     .zip(top.iter().skip(j).step_by(ss))

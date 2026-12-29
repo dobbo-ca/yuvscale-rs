@@ -586,7 +586,7 @@ the fastest of 5 interleaved rounds. The table goes to the job summary.
 | `.github/ci/Dockerfile` | stages `toolchain` (fetch offline), `src`, `ci`, `arm64`, `bench`; cache mounts with `sharing=locked`; touch sources before each cargo run | add `oracle` (`FROM debian:trixie`: ffmpeg 7.1, zimg 3.0.5, `ssimulacra2`) and `gate` (`FROM oracle` plus the `examples/gate` binary); no Go stages |
 | `ci.yml` | `test` on every PR, `arm64` on `main` and dispatch, BuildKit with the Actions cache, pinned action SHAs | add `gate` (synthetic, every PR) and `gate-clips` (`main`, dispatch, weekly); `arm64` runs on every PR, since the NEON module only compiles there; `avx512-sde` only once an AVX-512 tier exists |
 | `fuzz.yml`, `bench.yml` | schedule, concurrency, limits | targets and bench rows above |
-| `rust-toolchain.toml`, edition 2024 | 1.99.1 | same |
+| `rust-toolchain.toml`, edition 2024 | 1.101.0 | same |
 | Lints | deny `unwrap`, `expect`, `panic` outside tests; `cfg(fuzzing)` check | same |
 | `NOTICE` | raster-rs keeps one for ported code | the fdlibm (SunPro) notice and musl's MIT text for the `sin` port in `src/sin.rs`; added in PR 1 |
 | Docs | README, `docs/limits.md`, `threading.md`, `safety.md`, `testing.md`, `fuzzing.md`, `performance.md`, `benchmarks.md`, `dependencies.md` | `docs/gate.md` replaces `parity.md` |
