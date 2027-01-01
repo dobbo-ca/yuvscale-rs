@@ -122,20 +122,11 @@ impl Geom {
         r.floor() as usize
     }
 
-    /// The table width: the most source samples one output reads (at most `taps + 1` and `n_s`).
+    /// The table width: at least the most source samples one output reads (its taps are at
+    /// consecutive samples, mirrored, so at most `taps` and `n_s`). No loop: `Scaler::new` calls
+    /// this before the `max_alloc` check.
     pub(crate) fn span(&self) -> usize {
-        let (scale, _, taps) = self.params();
-        (0..self.n_d)
-            .map(|i| {
-                let (_, begin) = self.pos(i, scale, taps);
-                let (lo, hi) = (0..taps).fold((usize::MAX, 0), |(lo, hi), j| {
-                    let k = self.index(begin + j as f64);
-                    (lo.min(k), hi.max(k))
-                });
-                hi.saturating_sub(lo) + 1
-            })
-            .max()
-            .unwrap_or(1)
+        self.params().2.min(self.n_s)
     }
 
     /// The f64 weights of output `i` over `out.len()` (the table width) source samples, as zimg

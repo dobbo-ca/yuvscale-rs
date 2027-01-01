@@ -90,3 +90,67 @@ fn real_sizes_same_bytes_at_every_thread_count() {
         }
     }
 }
+
+/// A `scale` call on a rayon worker of the caller runs no other job of the caller before it
+/// returns. One worker runs the frames one after the other, so the lock is always free; if `scale`
+/// ran the next frame inside this one, `lock` in place of `try_lock` would deadlock.
+#[cfg(feature = "rayon")]
+#[test]
+fn a_call_on_a_rayon_worker_runs_no_other_job() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let off = AtomicBool::new(false);
+    let sp = Spec {
+        src: (1280, 720),
+        dst: (640, 360),
+        depth: 8,
+        filter: Filter::Lanczos3,
+        chroma: ChromaLoc::Left,
+        dst_chroma: ChromaLoc::Left,
+    };
+    let s = planes(sp.src, 99);
+    let callers = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    for pool in [None, Some(ThreadPool::new(3).unwrap())] {
+        let l = Limits {
+            max_threads: 4,
+            pool,
+            ..Limits::default()
+        };
+        let sc = Mutex::new(Scaler::new(&sp, &l, &off).unwrap());
+        let nested = AtomicUsize::new(0);
+        callers.scope(|scope| {
+            for _ in 0..50 {
+                scope.spawn(|_| {
+                    let Ok(mut sc) = sc.try_lock() else {
+                        nested.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    };
+                    let mut d = planes(sp.dst, 1);
+                    let [a, b, c] = &mut d;
+                    let mut f = Frame420Mut {
+                        planes: [&mut a[..], &mut b[..], &mut c[..]],
+                        strides: [640, 320, 320],
+                        w: 640,
+                        h: 360,
+                    };
+                    let fs = Frame420 {
+                        planes: [&s[0][..], &s[1][..], &s[2][..]],
+                        strides: [1280, 640, 640],
+                        w: 1280,
+                        h: 720,
+                    };
+                    sc.scale(&mut f, &fs, &l, &off).unwrap();
+                });
+            }
+        });
+        assert_eq!(
+            nested.into_inner(),
+            0,
+            "frames started inside another frame's scale call, caller pool: {}",
+            l.pool.is_some()
+        );
+    }
+}
