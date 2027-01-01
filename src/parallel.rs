@@ -16,7 +16,8 @@ type Workers = ();
 /// of the crate's shared pool. A call without one and with `max_threads` above 1 uses the shared
 /// pool, built on first use with `available_parallelism` threads and never more; a caller's pool
 /// always wins. `Limits::max_threads` still caps the threads one call uses, the calling thread
-/// included. Clones share the threads, which stop when the last clone drops.
+/// included. A call made on a rayon worker thread (of any pool) uses neither pool and runs on
+/// that thread. Clones share the threads, which stop when the last clone drops.
 ///
 /// Without the `rayon` feature (on by default) a pool has no workers, and every call runs on the
 /// calling thread. The bytes are the same.
@@ -120,10 +121,11 @@ pub(crate) fn available_parallelism() -> usize {
 
 /// The pool one call runs on: the caller's, else (with `max_threads` above 1) the shared one,
 /// built now if this is the first call in the process that needs it. `None` runs the call on its
-/// own thread.
+/// own thread, as does every call made on a rayon worker: while it waited for its bands, the
+/// worker would run other jobs of its own pool on this stack (a caller's next frame included).
 #[cfg(feature = "rayon")]
 pub(crate) fn pool_for(pool: &Option<ThreadPool>, max_threads: usize) -> Option<&ThreadPool> {
-    if max_threads <= 1 {
+    if max_threads <= 1 || rayon::current_thread_index().is_some() {
         return None;
     }
     if let Some(p) = pool {

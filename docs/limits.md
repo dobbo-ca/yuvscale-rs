@@ -32,7 +32,9 @@ a real cap (nothing passes), not "use the default", except `max_threads`, where 
 - `pool`: the worker threads the call runs its bands on, at most `max_threads - 1` of them.
   A caller's `ThreadPool` (`ThreadPool::new(n)`, kept and cloned into each call's `Limits`)
   always wins. Else a call with `max_threads` above 1 uses the crate's shared pool, built by the
-  first call that has work for a second thread, with `available_parallelism()` threads.
+  first call that has work for a second thread, with `available_parallelism()` threads. A call
+  made on a `rayon` worker thread uses no pool and runs on that thread, whatever `max_threads`
+  and `pool` say ([threading.md](threading.md)).
 
 ## Errors
 

@@ -24,6 +24,11 @@ pass wrote, and the other way round.
   threads see it at their next row, and the call returns `Error::Cancelled`. Errors are merged:
   the call returns the calling thread's error, else the first task's.
 
+A call made on a `rayon` worker thread, of any pool, is the exception: every pass runs on that
+thread and uses no pool. A worker that waited for bands would meanwhile run other jobs of its own
+pool on the same stack, such as the caller's next frame, which can deadlock on the caller's lock.
+For band threads, call from a thread that is not a `rayon` worker.
+
 Without the `rayon` feature (on by default) there is no pool: every pass runs on the calling
 thread, and `ThreadPool::threads` is 0.
 
